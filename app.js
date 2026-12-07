@@ -1,0 +1,347 @@
+'use strict';
+/* Nova Titolare — assegna le trasferte del calendario ai tecnici, gestisce i tecnici (utente + PIN),
+   sfoglia le cartelle del server e imposta il calendario (link segreto iCal). Parla solo col server Nova. */
+const DEFAULT_URL = 'https://franco-b2.tailea157c.ts.net';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const g = k => { try { return localStorage.getItem('tit_' + k) || ''; } catch { return ''; } };
+const s = (k, v) => { try { v ? localStorage.setItem('tit_' + k, v) : localStorage.removeItem('tit_' + k); } catch {} };
+const jg = (k, d) => { try { return JSON.parse(g(k)) ?? d; } catch { return d; } };
+const busy = on => { $('#busy').hidden = !on; };
+const norm = u => { u = (u || '').trim().replace(/\/+$/, ''); if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u; return u; };
+const pad = n => String(n).padStart(2, '0');
+const isoD = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const pD = x => { const [y, m, d] = x.split('-').map(Number); return new Date(y, m - 1, d); };
+const MC = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+const periodo = (a, b) => { const x = pD(a), y = pD(b); return a === b ? `${x.getDate()} ${MC[x.getMonth()]} ${x.getFullYear()}` : (x.getMonth() === y.getMonth() && x.getFullYear() === y.getFullYear() ? `${x.getDate()}–${y.getDate()} ${MC[y.getMonth()]} ${y.getFullYear()}` : `${x.getDate()} ${MC[x.getMonth()]} – ${y.getDate()} ${MC[y.getMonth()]} ${y.getFullYear()}`); };
+const dimen = n => n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+
+const ui = { tab: 'trasf', msg: '', sel: null, dir: '', q: '', cred: null, manual: false, locked: false };
+let hiddenAt = 0;
+const user = () => jg('user', null);
+const loggedIn = () => !!(g('key') && user());
+const url = () => g('url') || DEFAULT_URL;
+
+// ---------- server ----------
+async function api(path, opt = {}) {
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), opt.timeout || 20000);
+  try {
+    const r = await fetch(url() + path, { method: opt.method || (opt.json !== undefined ? 'POST' : 'GET'), signal: ctl.signal,
+      body: opt.json !== undefined ? JSON.stringify(opt.json) : opt.body,
+      headers: { Authorization: 'Bearer ' + g('key'), ...(opt.json !== undefined ? { 'Content-Type': 'application/json' } : {}) } });
+    if (!r.ok) {
+      let m = ''; try { m = (await r.json()).error; } catch {}
+      if (r.status === 401) { s('key', ''); s('user', ''); throw new Error('Accesso scaduto: entra di nuovo con il PIN.'); }
+      throw new Error(m || 'Errore ' + r.status);
+    }
+    return r;
+  } catch (e) {
+    if (e.name === 'AbortError' || /Failed to fetch|Load failed|NetworkError/i.test(e.message)) throw new Error('Server non raggiungibile (Tailscale attivo?)');
+    throw e;
+  } finally { clearTimeout(to); }
+}
+const aj = async (p, o) => (await api(p, o)).json();
+
+// ---------- blocco impronta / viso (solo su questo telefono) ----------
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const bioOk = async () => { try { return !!(window.PublicKeyCredential && window.isSecureContext && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; } };
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+async function bioEnroll() {
+  const u = user();
+  const c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { name: 'Nova Titolare' },
+    user: { id: new TextEncoder().encode(u.username), name: u.username, displayName: u.name },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000, attestation: 'none' } });
+  s('cred', b64(c.rawId));
+}
+const bioCheck = () => navigator.credentials.get({ publicKey: { challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: unb64(g('cred')), transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (g('cred') && hiddenAt && Date.now() - hiddenAt > 120000 && loggedIn()) { ui.locked = true; render(); }
+  else if (loggedIn() && hiddenAt && Date.now() - hiddenAt > 60000 && ui.tab === 'trasf' && !ui.sel) { carica().then(render); }
+});
+
+// ---------- dati ----------
+let caricando = false;
+async function carica() {
+  if (!loggedIn() || caricando || !navigator.onLine) return;
+  caricando = true;
+  try {
+    const [cal, tr, tec] = await Promise.all([aj('/api/calendario').catch(e => ({ errore: e.message, eventi: null })), aj('/api/trasferte'), aj('/api/tecnici')]);
+    if (cal.eventi) s('cal', JSON.stringify(cal.eventi));
+    s('calerr', cal.errore || ''); s('calts', String(cal.aggiornato || ''));
+    s('tr', JSON.stringify(tr.trasferte)); s('tec', JSON.stringify(tec.tecnici)); s('ts', String(Date.now())); s('err', '');
+  } catch (e) { s('err', e.message); }
+  caricando = false;
+}
+// calendario + trasferte inserite a mano o non più nel calendario, ognuna con i suoi tecnici
+function elenco() {
+  const ev = jg('cal', []), tr = jg('tr', []), byUid = {}; tr.forEach(t => { byUid[t.uid] = t; });
+  const out = ev.map(e => ({ uid: e.uid, nome: e.titolo, inizio: e.inizio, fine: e.fine, luogo: e.luogo || '', tecnici: (byUid[e.uid] || {}).tecnici || e.tecnici || [], cartella: (byUid[e.uid] || {}).cartella || e.cartella || '', cal: true }));
+  const have = new Set(ev.map(e => e.uid));
+  tr.filter(t => !have.has(t.uid)).forEach(t => out.push({ uid: t.uid, nome: t.nome, inizio: t.inizio, fine: t.fine, luogo: t.luogo || '', tecnici: t.tecnici, cartella: t.cartella, cal: false }));
+  return out.sort((a, b) => a.inizio < b.inizio ? -1 : a.inizio > b.inizio ? 1 : 0);
+}
+const nomeTec = un => { const t = jg('tec', []).find(x => x.username === un); return t ? t.name : un; };
+
+// ---------- schermate ----------
+const hero = '<div class="hero"><img src="sfondo.jpg" alt="Nova Automation"></div>';
+const tabs = () => `<div class="tabs">${[['trasf', '📅', 'Trasferte'], ['tec', '👷', 'Tecnici'], ['dir', '📁', 'Cartelle'], ['imp', '⚙️', 'Impost.']].map(([k, i, n]) =>
+  `<button class="${ui.tab === k ? '' : 'sec'}" data-act="tab" data-t="${k}">${i}<br>${n}</button>`).join('')}</div>`;
+
+function vLogin() {
+  return `<h1>Accesso titolare</h1><div class="box">
+    <label>Utente<input type="text" id="lu" value="${esc(g('last') || 'lpietrini')}" autocapitalize="off" autocomplete="username" autocorrect="off" spellcheck="false"></label>
+    <label>PIN<input type="password" id="lp" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="••••" autocomplete="current-password"></label>
+    <button data-act="login">Entra</button></div>
+    <details class="box"><summary><small>Impostazioni server</small></summary>
+    <input type="text" id="lurl" value="${esc(url())}" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button class="sec small" data-act="saveurl">Salva indirizzo</button></details>`;
+}
+const vLock = () => `<h1>🔒 Bloccato</h1><button data-act="unlock">🔓 Sblocca con impronta / viso</button><button class="sec" data-act="relogin">Entra con utente e PIN</button>`;
+
+function vTrasf() {
+  const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
+  const card = e => {
+    const ass = e.tecnici.length > 0;
+    return `<a class="fld" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
+      ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare</small>'}</a>`;
+  };
+  const prox = tutti.filter(e => e.fine >= oggi), pass = tutti.filter(e => e.fine < oggi).reverse();
+  const da = prox.filter(e => !e.tecnici.length).length;
+  const ts = +g('ts'), err = g('err'), cerr = g('calerr');
+  return `<h1>Trasferte</h1>
+    ${!tecs.length ? '<div class="msg">Non hai ancora tecnici: aggiungili dalla scheda 👷 Tecnici.</div>' : ''}
+    ${cerr ? `<div class="msg">Calendario: ${esc(cerr)}</div>` : ''}
+    <div class="box"><small>${prox.length ? `In programma: ${prox.length}${da ? ` · da assegnare: <span class="warn">${da}</span>` : ' · tutte assegnate'}` : 'Nessuna trasferta in programma.'}</small>
+    ${prox.map(card).join('')}
+    ${pass.length ? `<details><summary><small>Passate (${pass.length})</small></summary>${pass.map(card).join('')}</details>` : ''}
+    <small>${ts ? 'Aggiornato ' + new Date(ts).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'Mai aggiornato'}${err ? ' · ⚠️ ' + esc(err) : ''}</small></div>
+    <button class="sec" data-act="refresh">🔄 Aggiorna dal calendario</button>
+    <button class="sec" data-act="newman">+ Trasferta manuale</button>`;
+}
+function vManual() {
+  return `<h1>Nuova trasferta</h1><div class="box">
+    <label>Nome<input type="text" id="mn" autocapitalize="sentences" autocomplete="off"></label>
+    <label>Dal<input type="date" id="mi" value="${isoD(new Date())}"></label>
+    <label>Al<input type="date" id="mf" value="${isoD(new Date())}"></label>
+    <label>Luogo (facoltativo)<input type="text" id="ml" autocomplete="off"></label>
+    <button data-act="mcrea">Crea e assegna</button></div>
+    <button class="sec" data-act="tab" data-t="trasf">← Indietro</button>`;
+}
+function vAssegna() {
+  const e = elenco().find(x => x.uid === ui.sel);
+  if (!e) { ui.sel = null; return vTrasf(); }
+  const tecs = jg('tec', []);
+  return `<h1>${esc(e.nome)}</h1><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
+    <div class="box"><small>Tocca i tecnici per assegnarli o toglierli: si salva subito.</small>
+    ${tecs.map(t => `<button class="seg ${e.tecnici.includes(t.username) ? 'on' : 'sec'}" data-act="toggle" data-u="${esc(t.username)}">${e.tecnici.includes(t.username) ? '✓ ' : ''}${esc(t.name)}</button>`).join('') || '<br><small>Nessun tecnico: aggiungili dalla scheda Tecnici.</small>'}
+    ${e.cartella ? `<small>Cartella sul server:<br><code>${esc(e.cartella)}</code></small>` : ''}</div>
+    <button class="sec" data-act="chiudisel">← Fine</button>`;
+}
+function vTec() {
+  const tecs = jg('tec', []);
+  const cred = ui.cred ? `<div class="box"><b>Accesso di ${esc(ui.cred.name)}</b><pre class="acc">${esc(ui.cred.testo)}</pre>
+    <button data-act="share">📤 Condividi</button><button class="sec" data-act="copia">📋 Copia il testo</button>
+    <small>Il PIN è salvato anche in <code>${esc(ui.cred.cartella)}/accesso.txt</code> sul server.</small>
+    <button class="sec small" data-act="credok">Chiudi</button></div>` : '';
+  return `<h1>Tecnici</h1>${cred}
+    <div class="box"><small>Aggiungi un tecnico</small>
+      <input type="text" id="tn" placeholder="Nome e cognome" autocapitalize="words" autocomplete="off">
+      <button data-act="tadd">+ Aggiungi e condividi accesso</button></div>
+    <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small>
+      <div class="row"><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
+}
+async function vDir() {
+  let items = [], err = '', ris = null;
+  try {
+    if (ui.q) ris = (await aj('/api/search?path=&q=' + encodeURIComponent(ui.q))).items;
+    else items = (await aj('/api/list?path=' + encodeURIComponent(ui.dir))).items;
+  } catch (e) { err = e.message; }
+  const parti = ui.dir ? ui.dir.split('/') : [];
+  const crumbs = ['<a data-act="vai" data-p="">Nova</a>'].concat(parti.map((p, i) => `<a data-act="vai" data-p="${esc(parti.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)).join(' › ');
+  const ord = items.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, 'it'));
+  const rigaF = (p, n, sz, mt) => `<a class="fld" data-act="apriF" data-p="${esc(p)}" data-n="${esc(n)}">📄 ${esc(n)}<br><small>${dimen(sz)} · ${new Date(mt * 1000).toLocaleDateString('it-IT')}${ui.q ? ' · ' + esc(p.slice(0, p.length - n.length - 1)) : ''}</small></a>`;
+  return `<h1>Cartelle</h1>
+    <div class="row"><input type="text" id="qs" placeholder="Cerca file…" value="${esc(ui.q)}" autocapitalize="off" autocomplete="off"><button class="sec small" style="flex:0 0 90px" data-act="cerca">${ui.q ? 'Azzera' : 'Cerca'}</button></div>
+    ${err ? `<div class="msg">${esc(err)}</div>` : ''}
+    <div class="box">${ui.q ? `<small>${ris.length} risultati</small>` : `<small>${crumbs}</small>`}
+    ${ris ? ris.map(f => rigaF(f.path, f.name, f.size, f.mtime)).join('') :
+      ord.map(i => i.dir ? `<a class="fld" data-act="vai" data-p="${esc((ui.dir ? ui.dir + '/' : '') + i.name)}">📁 <b>${esc(i.name)}</b></a>` : rigaF((ui.dir ? ui.dir + '/' : '') + i.name, i.name, i.size, i.mtime)).join('') || '<br><small>Cartella vuota.</small>'}</div>
+    ${ui.dir && !ui.q ? `<button class="sec" data-act="vai" data-p="${esc(parti.slice(0, -1).join('/'))}">← Su</button>` : ''}`;
+}
+async function vImp() {
+  let c = {}; try { c = await aj('/api/config'); } catch {}
+  const bio = await bioOk();
+  return `<h1>Impostazioni</h1>
+    <div class="box"><b>Calendario Google</b><br><small>${c.calendario ? '✅ collegato' : '⚠️ non collegato'}${c.errore ? ' · errore: ' + esc(c.errore) : ''}${c.aggiornato ? ' · letto ' + new Date(c.aggiornato * 1000).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}</small>
+      <label>Indirizzo segreto in formato iCal<input type="text" id="ics" placeholder="${c.calendario ? 'già impostato: incolla per cambiarlo' : 'https://calendar.google.com/calendar/ical/…/basic.ics'}" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+      <button data-act="icssave">Salva e leggi il calendario</button>
+      <small>Google Calendar → Impostazioni e condivisione → Integra calendario → «Indirizzo segreto in formato iCal».</small></div>
+    <div class="box"><b>Link dell'app tecnici</b><br><small>Se lo scrivi, finisce nel testo dell'accesso che mandi ai tecnici.</small>
+      <input type="text" id="lat" value="${esc(c.url_app_tecnici || '')}" placeholder="https://francescooddi.github.io/nova-tecnico/" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
+      <button class="sec" data-act="latsave">Salva</button></div>
+    <div class="box"><b>Il tuo PIN</b>
+      <input type="password" id="np" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Nuovo PIN di 4 cifre" autocomplete="new-password">
+      <button class="sec" data-act="pinsave">Cambia PIN</button></div>
+    ${bio ? `<button class="sec" data-act="bio">🔐 Sblocco impronta/viso: ${g('cred') ? 'attivo' : 'non attivo'}</button>` : ''}
+    <div class="box"><small>Server: ${esc(url())}</small></div>
+    <button class="sec" data-act="logout">🚪 Esci (${esc(user().username)})</button>`;
+}
+
+async function render() {
+  const msg = ui.msg ? `<div class="msg">${esc(ui.msg)}</div>` : ''; ui.msg = '';
+  let h;
+  if (!loggedIn()) h = vLogin();
+  else if (ui.locked && g('cred')) h = vLock();
+  else {
+    let body = '';
+    if (ui.sel) body = vAssegna();
+    else if (ui.manual) body = vManual();
+    else if (ui.tab === 'trasf') body = vTrasf();
+    else if (ui.tab === 'tec') body = vTec();
+    else if (ui.tab === 'dir') body = await vDir();
+    else body = await vImp();
+    h = (ui.sel || ui.manual ? '' : tabs()) + msg + body;
+    $('#app').innerHTML = hero + h; return;
+  }
+  $('#app').innerHTML = hero + msg + h;
+}
+
+// ---------- azioni ----------
+async function salvaAss(e, tecnici) {
+  const t = await aj('/api/assegna', { json: { uid: e.cal || e.cartella ? e.uid : '', nome: e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici } });
+  const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr));
+  return t;
+}
+async function mostraAccesso(r) {
+  ui.cred = r; s('tec', JSON.stringify([...jg('tec', []).filter(x => x.username !== r.username), { username: r.username, name: r.name, cartella: r.cartella }].sort((a, b) => a.name.localeCompare(b.name))));
+  try { if (navigator.share) await navigator.share({ text: r.testo }); } catch {}
+}
+const actions = {
+  tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.q = ''; if (ui.tab === 'trasf') return carica(); },
+  async login() {
+    const u = ($('#lu').value || '').trim().toLowerCase(), pin = ($('#lp').value || '').trim();
+    if (!u || !/^\d{4}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN di 4 cifre.'; return; }
+    busy(true);
+    try {
+      const r = await fetch(url() + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: u, pin }) }).catch(() => { throw new Error('Server non raggiungibile (Tailscale attivo?)'); });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Errore ' + r.status);
+      if (j.user.role !== 'titolare') { try { await fetch(url() + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + j.token } }); } catch {} throw new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); }
+      s('key', j.token); s('user', JSON.stringify(j.user)); s('last', j.user.username); ui.locked = false; ui.tab = 'trasf';
+      await carica();
+      if (!g('cred') && await bioOk()) ui.msg = 'Puoi attivare lo sblocco con impronta/viso da Impostazioni.';
+    } catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  saveurl() { s('url', norm($('#lurl').value) || ''); ui.msg = 'Indirizzo salvato.'; },
+  async unlock() { try { await bioCheck(); ui.locked = false; carica().then(render); } catch { ui.msg = 'Sblocco non riuscito. Riprova o usa il PIN.'; } },
+  relogin() { s('key', ''); s('user', ''); s('cred', ''); ui.locked = false; },
+  async logout() {
+    if (!confirm('Uscire?')) return false;
+    try { await api('/api/logout', { method: 'POST', timeout: 5000 }); } catch {}
+    s('key', ''); s('user', ''); s('cred', ''); ['cal', 'tr', 'tec'].forEach(k => s(k, ''));
+  },
+  async bio() {
+    if (g('cred')) { s('cred', ''); ui.msg = 'Sblocco con impronta/viso disattivato.'; return; }
+    try { await bioEnroll(); ui.msg = 'Sblocco con impronta/viso attivo.'; } catch (e) { ui.msg = 'Non riesco ad attivarlo: ' + (e.name === 'NotAllowedError' ? 'operazione annullata.' : e.message); }
+  },
+  // trasferte
+  async refresh() { busy(true); try { await aj('/api/calendario?refresh=1').then(c => { if (c.errore) s('calerr', c.errore); }); } catch (e) { ui.msg = e.message; } await carica(); busy(false); ui.msg = ui.msg || (g('calerr') ? '' : 'Elenco aggiornato.'); },
+  apri(el) { ui.sel = el.dataset.uid; },
+  chiudisel() { ui.sel = null; },
+  async toggle(el) {
+    const e = elenco().find(x => x.uid === ui.sel); if (!e) return;
+    const u = el.dataset.u, cur = e.tecnici, nuovi = cur.includes(u) ? cur.filter(x => x !== u) : [...cur, u];
+    busy(true);
+    try { await salvaAss(e, nuovi); } catch (er) { ui.msg = er.message; }
+    busy(false);
+  },
+  newman() { ui.manual = true; },
+  async mcrea() {
+    const nome = ($('#mn').value || '').trim(), i = $('#mi').value, f = $('#mf').value, l = ($('#ml').value || '').trim();
+    if (!nome || !i || !f) { ui.msg = 'Scrivi nome e date.'; return; }
+    if (f < i) { ui.msg = 'La data di fine è prima dell\'inizio.'; return; }
+    busy(true);
+    try { const t = await aj('/api/assegna', { json: { uid: '', nome, inizio: i, fine: f, luogo: l, tecnici: [] } });
+      const tr = jg('tr', []); tr.push(t); s('tr', JSON.stringify(tr)); ui.manual = false; ui.sel = t.uid; }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  // tecnici
+  async tadd() {
+    const n = ($('#tn').value || '').trim(); if (!n) { ui.msg = 'Scrivi nome e cognome.'; return; }
+    busy(true);
+    try { await mostraAccesso(await aj('/api/tecnici/add', { json: { nome: n } })); } catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async tpin(el) {
+    if (!confirm('Generare un nuovo PIN? Il vecchio smette di funzionare.')) return false;
+    busy(true);
+    try { await mostraAccesso(await aj('/api/tecnici/pin', { json: { username: el.dataset.u } })); } catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async trem(el) {
+    const n = nomeTec(el.dataset.u);
+    if (!confirm(`Rimuovere ${n} dalla lista? Non potrà più entrare; le sue cartelle sul server restano.`)) return false;
+    busy(true);
+    try { await aj('/api/tecnici/remove', { json: { username: el.dataset.u } }); s('tec', JSON.stringify(jg('tec', []).filter(x => x.username !== el.dataset.u))); ui.msg = n + ' rimosso.'; carica(); }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async share() { try { await navigator.share({ text: ui.cred.testo }); } catch (e) { if (e.name !== 'AbortError') { await actions.copia(); } } return false; },
+  async copia() { try { await navigator.clipboard.writeText(ui.cred.testo); ui.msg = 'Testo copiato.'; } catch { ui.msg = 'Non riesco a copiare: seleziona il testo e copialo a mano.'; } },
+  credok() { ui.cred = null; },
+  // cartelle
+  vai(el) { ui.dir = el.dataset.p; ui.q = ''; },
+  cerca() { if (ui.q) { ui.q = ''; return; } ui.q = ($('#qs').value || '').trim(); },
+  async apriF(el) {
+    busy(true);
+    try {
+      const b = await (await api('/api/file?path=' + encodeURIComponent(el.dataset.p), { timeout: 120000 })).blob();
+      const n = el.dataset.n, ext = (n.split('.').pop() || '').toLowerCase();
+      const tipo = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', json: 'application/json', txt: 'text/plain' }[ext] || b.type || 'application/octet-stream';
+      const f = new Blob([b], { type: tipo }), u = URL.createObjectURL(f), v = $('#viewer');
+      const vis = ['pdf', 'jpg', 'jpeg', 'png', 'txt', 'json'].includes(ext);
+      v.innerHTML = (vis ? (tipo.startsWith('image') ? `<img src="${u}" alt="">` : `<iframe src="${u}"></iframe>`) : `<div class="box"><b>${esc(n)}</b><br><small>${dimen(b.size)} · usa Condividi per aprirlo in un'altra app.</small></div><div style="flex:1"></div>`) +
+        `<div class="row"><button class="sec" id="vsh">📤 Condividi / salva</button><button id="vcl">Chiudi</button></div>`;
+      v.hidden = false;
+      $('#vcl').onclick = () => { v.hidden = true; v.innerHTML = ''; URL.revokeObjectURL(u); };
+      $('#vsh').onclick = async () => {
+        try { const file = new File([f], n, { type: tipo }); if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: n }); else { const a = document.createElement('a'); a.href = u; a.download = n; a.click(); } } catch {}
+      };
+    } catch (e) { ui.msg = e.message; }
+    busy(false); return false;
+  },
+  // impostazioni
+  async icssave() {
+    const v = ($('#ics').value || '').trim(); if (!v) { ui.msg = 'Incolla l\'indirizzo segreto del calendario.'; return; }
+    busy(true);
+    try { const c = await aj('/api/config', { json: { ics_url: v }, timeout: 40000 }); ui.msg = c.errore ? 'Salvato, ma Google risponde: ' + c.errore : 'Calendario collegato.'; await carica(); }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async latsave() { try { await aj('/api/config', { json: { url_app_tecnici: ($('#lat').value || '').trim() } }); ui.msg = 'Link salvato.'; } catch (e) { ui.msg = e.message; } },
+  async pinsave() {
+    const n = ($('#np').value || '').trim(); if (!/^\d{4}$/.test(n)) { ui.msg = 'Il PIN deve avere 4 cifre.'; return; }
+    try { await aj('/api/pin', { json: { nuovo: n } }); ui.msg = 'PIN cambiato.'; } catch (e) { ui.msg = e.message; }
+  }
+};
+
+document.addEventListener('click', async ev => {
+  const el = ev.target.closest('[data-act]'); if (!el) return;
+  ev.preventDefault();
+  const f = actions[el.dataset.act]; if (!f) return;
+  try { if ((await f(el)) === false) return; } catch (e) { ui.msg = 'Errore: ' + (e.message || e); busy(false); }
+  render();
+});
+document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'qs') { ev.preventDefault(); ui.q = (ev.target.value || '').trim(); render(); } });
+
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  ui.locked = !!g('cred');
+  await render();
+  if (loggedIn() && !ui.locked) { await carica(); render(); }
+})();
