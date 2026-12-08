@@ -229,7 +229,7 @@ const actions = {
       const r = await fetch(url() + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: u, pin }) }).catch(() => { throw new Error('Server non raggiungibile (Tailscale attivo?)'); });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'Errore ' + r.status);
-      if (j.user.role !== 'titolare') { try { await fetch(url() + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + j.token } }); } catch {} throw new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); }
+      if (j.user.role !== 'titolare' && !j.user.admin) { try { await fetch(url() + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + j.token } }); } catch {} throw new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); }
       s('key', j.token); s('user', JSON.stringify(j.user)); s('last', j.user.username); ui.locked = false; ui.tab = 'trasf';
       await carica();
       if (!g('cred') && await bioOk()) ui.msg = 'Puoi attivare lo sblocco con impronta/viso da Impostazioni.';
