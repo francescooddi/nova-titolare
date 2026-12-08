@@ -88,7 +88,7 @@ const tabs = () => `<div class="tabs">${[['trasf', '📅', 'Trasf.'], ['tec', '�
 function vLogin() {
   return `<h1>Accesso titolare</h1><div class="box">
     <label>Utente<input type="text" id="lu" value="${esc(g('last') || 'lpietrini')}" autocapitalize="off" autocomplete="username" autocorrect="off" spellcheck="false"></label>
-    <label>PIN<input type="password" id="lp" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="••••" autocomplete="current-password"></label>
+    <label>PIN<input type="password" id="lp" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="••••••" autocomplete="current-password"></label>
     <button data-act="login">Entra</button></div>
     <details class="box"><summary><small>Impostazioni server</small></summary>
     <input type="text" id="lurl" value="${esc(url())}" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -283,7 +283,7 @@ async function vImp() {
       <input type="text" id="lat" value="${esc(c.url_app_tecnici || '')}" placeholder="https://francescooddi.github.io/nova-tecnico/" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
       <button class="sec" data-act="latsave">Salva</button></div>
     <div class="box"><b>Il tuo PIN</b>
-      <input type="password" id="np" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Nuovo PIN di 4 cifre" autocomplete="new-password">
+      <input type="password" id="np" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Nuovo PIN (4-8 cifre)" autocomplete="new-password">
       <button class="sec" data-act="pinsave">Cambia PIN</button></div>
     ${bio ? `<button class="sec" data-act="bio">🔐 Sblocco impronta/viso: ${g('cred') ? 'attivo' : 'non attivo'}</button>` : ''}
     <div class="box"><small>Server: ${esc(url())}</small></div>
@@ -337,7 +337,7 @@ const actions = {
   tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.pick = null; ui.cart = ''; ui.q = ''; if (ui.tab === 'trasf') return carica(); },
   async login() {
     const u = ($('#lu').value || '').trim().toLowerCase(), pin = ($('#lp').value || '').trim();
-    if (!u || !/^\d{4}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN di 4 cifre.'; return; }
+    if (!u || !/^\d{4,8}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN (da 4 a 8 cifre).'; return; }
     busy(true);
     try {
       const r = await fetch(url() + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: u, pin }) }).catch(() => { throw new Error('Server non raggiungibile (Tailscale attivo?)'); });
@@ -471,7 +471,7 @@ const actions = {
   // impostazioni
   async latsave() { try { await aj('/api/config', { json: { url_app_tecnici: ($('#lat').value || '').trim() } }); ui.msg = 'Link salvato.'; } catch (e) { ui.msg = e.message; } },
   async pinsave() {
-    const n = ($('#np').value || '').trim(); if (!/^\d{4}$/.test(n)) { ui.msg = 'Il PIN deve avere 4 cifre.'; return; }
+    const n = ($('#np').value || '').trim(); if (!/^\d{4,8}$/.test(n)) { ui.msg = 'Il PIN deve avere da 4 a 8 cifre.'; return; }
     try { await aj('/api/pin', { json: { nuovo: n } }); ui.msg = 'PIN cambiato.'; } catch (e) { ui.msg = e.message; }
   }
 };
