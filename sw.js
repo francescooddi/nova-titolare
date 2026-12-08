@@ -1,4 +1,4 @@
-const V = 'nova-titolare-v1';
+const V = 'nova-titolare-v3';
 const FILES = ['./', './index.html', './app.js', './manifest.webmanifest', './sfondo.jpg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -68,7 +68,7 @@ async function carica() {
   if (!loggedIn() || caricando || !navigator.onLine) return;
   caricando = true;
   try {
-    const [cal, tr, tec] = await Promise.all([aj('/api/calendario').catch(e => ({ errore: e.message, eventi: null })), aj('/api/trasferte'), aj('/api/tecnici')]);
+    const [cal, tr, tec] = await Promise.all([aj('/api/calendario').catch(e => ({ errore: e.message, eventi: null })), aj('/api/trasferte?tutte=1'), aj('/api/tecnici')]);
     if (cal.eventi) s('cal', JSON.stringify(cal.eventi));
     s('calerr', cal.errore || ''); s('calts', String(cal.aggiornato || ''));
     s('tr', JSON.stringify(tr.trasferte)); s('tec', JSON.stringify(tec.tecnici)); s('ts', String(Date.now())); s('err', '');
@@ -87,7 +87,7 @@ const nomeTec = un => { const t = jg('tec', []).find(x => x.username === un); re
 
 // ---------- schermate ----------
 const hero = '<div class="hero"><img src="sfondo.jpg" alt="Nova Automation"></div>';
-const tabs = () => `<div class="tabs">${[['trasf', '📅', 'Trasferte'], ['tec', '👷', 'Tecnici'], ['dir', '📁', 'Cartelle'], ['imp', '⚙️', 'Impost.']].map(([k, i, n]) =>
+const tabs = () => `<div class="tabs">${[['trasf', '📅', 'Trasf.'], ['tec', '👷', 'Tecnici'], ['ore', '⏱', 'Ore'], ['mie', '👤', 'Mie'], ['dir', '📁', 'Cartelle'], ['imp', '⚙️', 'Impost.']].map(([k, i, n]) =>
   `<button class="${ui.tab === k ? '' : 'sec'}" data-act="tab" data-t="${k}">${i}<br>${n}</button>`).join('')}</div>`;
 
 function vLogin() {
@@ -153,6 +153,75 @@ function vTec() {
     <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small>
       <div class="row"><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
 }
+const MESI_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+// riepiloghi mensili dei tecnici: cartella Tecnici/<nome>/Ore mensili (PDF «Ore_<Nome>_<Mese>_<anno>.pdf» + dati «Ore_AAAA-MM.json»)
+async function vOre() {
+  const tecs = jg('tec', []);
+  if (!tecs.some(t => t.username === ui.ore)) ui.ore = '';
+  const sel = `<label>Tecnico<select data-oresel="1"><option value="">— scegli un tecnico —</option>${tecs.map(t => `<option value="${esc(t.username)}"${t.username === ui.ore ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>`;
+  let corpo = '';
+  const t = tecs.find(x => x.username === ui.ore);
+  if (!tecs.length) corpo = '<div class="msg">Non hai ancora tecnici: aggiungili dalla scheda 👷 Tecnici.</div>';
+  else if (t) {
+    const dir = t.cartella + '/Ore mensili';
+    let items = null, err = '';
+    try { items = (await aj('/api/list?path=' + encodeURIComponent(dir))).items; }
+    catch (e) { if (/inesistente|404/i.test(e.message)) items = []; else err = e.message; }
+    if (err) corpo = `<div class="msg">${esc(err)}</div>`;
+    else {
+      const pdf = {}, dati = new Set();
+      for (const i of items) {
+        if (i.dir) continue;
+        const m = /^Ore_.*_([A-Za-zàèéìòù]+)_(\d{4})\.pdf$/i.exec(i.name);
+        if (m) { const k = MESI_IT.indexOf(m[1].toLowerCase()); if (k >= 0) { const key = m[2] + '-' + String(k + 1).padStart(2, '0'); if (!pdf[key] || i.mtime > pdf[key].mtime) pdf[key] = i; } continue; }
+        const d = /^Ore_(\d{4}-\d{2})\.json$/.exec(i.name); if (d) dati.add(d[1]);
+      }
+      const lab = k => { const [y, m] = k.split('-').map(Number); return cap(MESI_IT[m - 1]) + ' ' + y; };
+      const chiavi = [...new Set([...Object.keys(pdf), ...dati])].sort().reverse();       // dal mese più recente
+      const dettagli = await Promise.all(chiavi.map(async k => {
+        if (!dati.has(k)) return null;
+        try { return await (await api('/api/file?path=' + encodeURIComponent(dir + '/Ore_' + k + '.json'))).json(); } catch { return null; }
+      }));
+      const LUOGHI = ['Ufficio', 'Trasferta Italia', 'Trasferta EU', 'Trasferta Extra EU'], VOCI = ['Viaggio', 'Lavoro', 'Ferie', 'Malattia', 'Hr di permesso', 'Riposo Compensativo'];
+      const fh = h => String(Math.round(h * 100) / 100).replace('.', ',');
+      const riga = (n, v, ind) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h</b></div>`;
+      const box = (k, d) => {
+        const pf = pdf[k], bt = pf ? `<button class="sec small" data-act="apriF" data-p="${esc(dir + '/' + pf.name)}" data-n="${esc(pf.name)}">📄 Apri il PDF · emesso il ${new Date(pf.mtime * 1000).toLocaleDateString('it-IT')}</button>` : '<small>PDF non ancora creato (mese in compilazione)</small>';
+        if (!d) return `<div class="box"><small>Riepilogo ${lab(k)}</small><br><small>Dati non leggibili.</small>${bt}</div>`;
+        const tv = {}, tl = {}; let tot = 0, lav = 0;
+        for (const r of d.righe || []) {
+          const h = Number(r.ore); if (!(h > 0)) continue;
+          let v = r.voce, l = r.luogo || ''; if (v === 'Ufficio') { v = 'Lavoro'; l = 'Ufficio'; }
+          tv[v] = (tv[v] || 0) + h; tot += h;
+          if ((v === 'Lavoro' || v === 'Viaggio') && l) { tl[l] = (tl[l] || 0) + h; lav += h; }
+        }
+        const extra = Object.keys(tv).filter(v => !VOCI.includes(v));
+        return `<div class="box"><small>Riepilogo ${lab(k)}</small>
+          ${[...VOCI, ...extra].filter(v => tv[v]).map(v => riga(esc(v), tv[v])).join('')}
+          ${lav ? `<div class="row"><span><b>Ore di lavoro</b> (Lavoro + Viaggio)</span><b style="flex:0 0 auto">${fh(lav)} h</b></div>` + LUOGHI.filter(v => tl[v]).map(v => riga(v, tl[v], 1)).join('') : ''}
+          <div class="row"><span><b>Totale</b></span><b style="flex:0 0 auto">${fh(tot)} h</b></div>${bt}</div>`;
+      };
+      corpo = chiavi.length ? `<small>Riepiloghi di ${esc(t.name)} · dal più recente</small>` + chiavi.map((k, i) => box(k, dettagli[i])).join('') : '<div class="box"><small>Nessun riepilogo presente per questo tecnico.</small></div>';
+    }
+  }
+  return `<h1>Ore mensili</h1><div class="box">${sel}</div>${corpo}`;
+}
+// «Mie»: le trasferte assegnate a me come tecnico. L'app tecnici sta sullo stesso sito, quindi entra con lo stesso accesso (nessun secondo login).
+const URL_TEC = 'https://francescooddi.github.io/nova-tecnico/';
+function ssoTecnici() {
+  const u = user(); if (!u) return;
+  try {
+    localStorage.setItem('tec_url', url()); localStorage.setItem('tec_key', g('key')); localStorage.setItem('tec_user', JSON.stringify(u));
+  } catch {}
+}
+function vMie() {
+  ssoTecnici();
+  const u = user();
+  if (u && u.role === 'titolare' && !u.admin) return `<h1>Le mie trasferte</h1><div class="msg">Il tuo accesso non è ancora abilitato come tecnico: esci e rientra dopo l'aggiornamento del server.</div>`;
+  return `<iframe class="mie" src="${URL_TEC}" title="Le mie trasferte" allow="camera; clipboard-write; web-share"></iframe>
+    <small><a href="${URL_TEC}" target="_blank" rel="noopener" style="color:var(--ciano)">Apri a schermo intero</a></small>`;
+}
 async function vDir() {
   let items = [], err = '', ris = null;
   try {
@@ -201,10 +270,12 @@ async function render() {
     else if (ui.manual) body = vManual();
     else if (ui.tab === 'trasf') body = vTrasf();
     else if (ui.tab === 'tec') body = vTec();
+    else if (ui.tab === 'ore') body = await vOre();
+    else if (ui.tab === 'mie') body = vMie();
     else if (ui.tab === 'dir') body = await vDir();
     else body = await vImp();
     h = (ui.sel || ui.manual ? '' : tabs()) + msg + body;
-    $('#app').innerHTML = hero + h; return;
+    $('#app').innerHTML = (ui.tab === 'mie' && !ui.sel && !ui.manual ? '' : hero) + h; return;
   }
   $('#app').innerHTML = hero + msg + h;
 }
@@ -238,11 +309,11 @@ const actions = {
   },
   saveurl() { s('url', norm($('#lurl').value) || ''); ui.msg = 'Indirizzo salvato.'; },
   async unlock() { try { await bioCheck(); ui.locked = false; carica().then(render); } catch { ui.msg = 'Sblocco non riuscito. Riprova o usa il PIN.'; } },
-  relogin() { s('key', ''); s('user', ''); s('cred', ''); ui.locked = false; },
+  relogin() { s('key', ''); s('user', ''); s('cred', ''); ['tec_key', 'tec_user', 'tec_trips'].forEach(k => { try { localStorage.removeItem(k); } catch {} }); ui.locked = false; },
   async logout() {
     if (!confirm('Uscire?')) return false;
     try { await api('/api/logout', { method: 'POST', timeout: 5000 }); } catch {}
-    s('key', ''); s('user', ''); s('cred', ''); ['cal', 'tr', 'tec'].forEach(k => s(k, ''));
+    s('key', ''); s('user', ''); s('cred', ''); ['cal', 'tr', 'tec'].forEach(k => s(k, '')); ['tec_key', 'tec_user', 'tec_trips'].forEach(k => { try { localStorage.removeItem(k); } catch {} });
   },
   async bio() {
     if (g('cred')) { s('cred', ''); ui.msg = 'Sblocco con impronta/viso disattivato.'; return; }
@@ -336,6 +407,10 @@ document.addEventListener('click', async ev => {
   const f = actions[el.dataset.act]; if (!f) return;
   try { if ((await f(el)) === false) return; } catch (e) { ui.msg = 'Errore: ' + (e.message || e); busy(false); }
   render();
+});
+document.addEventListener('change', ev => {
+  const el = ev.target; if (!el.dataset || el.dataset.oresel === undefined) return;
+  ui.ore = el.value; render();
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'qs') { ev.preventDefault(); ui.q = (ev.target.value || '').trim(); render(); } });
 
