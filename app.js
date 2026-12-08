@@ -1,6 +1,6 @@
 'use strict';
-/* Nova Titolare — assegna le trasferte del calendario ai tecnici, gestisce i tecnici (utente + PIN),
-   sfoglia le cartelle del server e imposta il calendario (link segreto iCal). Parla solo col server Nova. */
+/* Nova Titolare — crea le trasferte (da giorno a giorno), le assegna ai tecnici e associa la cartella OneDrive; gestisce i tecnici (utente + PIN),
+   sfoglia le cartelle e consulta i rapporti ore. Parla solo col server Nova. */
 const DEFAULT_URL = 'https://franco-b2.tailea157c.ts.net';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -68,20 +68,15 @@ async function carica() {
   if (!loggedIn() || caricando || !navigator.onLine) return;
   caricando = true;
   try {
-    const [cal, tr, tec] = await Promise.all([aj('/api/calendario').catch(e => ({ errore: e.message, eventi: null })), aj('/api/trasferte?tutte=1'), aj('/api/tecnici')]);
-    if (cal.eventi) s('cal', JSON.stringify(cal.eventi));
-    s('calerr', cal.errore || ''); s('calts', String(cal.aggiornato || ''));
+    const [tr, tec] = await Promise.all([aj('/api/trasferte?tutte=1'), aj('/api/tecnici')]);
     s('tr', JSON.stringify(tr.trasferte)); s('tec', JSON.stringify(tec.tecnici)); s('ts', String(Date.now())); s('err', '');
   } catch (e) { s('err', e.message); }
   caricando = false;
 }
-// calendario + trasferte inserite a mano o non più nel calendario, ognuna con i suoi tecnici
+// trasferte create dal titolare, in ordine di data
 function elenco() {
-  const ev = jg('cal', []), tr = jg('tr', []), byUid = {}; tr.forEach(t => { byUid[t.uid] = t; });
-  const out = ev.map(e => ({ uid: e.uid, nome: e.titolo, inizio: e.inizio, fine: e.fine, luogo: e.luogo || '', tecnici: (byUid[e.uid] || {}).tecnici || e.tecnici || [], cartella: (byUid[e.uid] || {}).cartella || e.cartella || '', cal: true }));
-  const have = new Set(ev.map(e => e.uid));
-  tr.filter(t => !have.has(t.uid)).forEach(t => out.push({ uid: t.uid, nome: t.nome, inizio: t.inizio, fine: t.fine, luogo: t.luogo || '', tecnici: t.tecnici, cartella: t.cartella, cal: false }));
-  return out.sort((a, b) => a.inizio < b.inizio ? -1 : a.inizio > b.inizio ? 1 : 0);
+  return jg('tr', []).map(t => ({ uid: t.uid, nome: t.nome, senzaNome: !!t.senza_nome, inizio: t.inizio, fine: t.fine, luogo: t.luogo || '', tecnici: t.tecnici || [], cartella: t.cartella || '' }))
+    .sort((a, b) => a.inizio < b.inizio ? -1 : a.inizio > b.inizio ? 1 : 0);
 }
 const nomeTec = un => { const t = jg('tec', []).find(x => x.username === un); return t ? t.name : un; };
 
@@ -101,43 +96,54 @@ function vLogin() {
 }
 const vLock = () => `<h1>🔒 Bloccato</h1><button data-act="unlock">🔓 Sblocca con impronta / viso</button><button class="sec" data-act="relogin">Entra con utente e PIN</button>`;
 
+const warnCart = '<small class="warn">⚠️ cartella OneDrive non ancora associata</small>';
 function vTrasf() {
   const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
   const card = e => {
     const ass = e.tecnici.length > 0;
     return `<a class="fld" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
-      ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare</small>'}</a>`;
+      ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare a un tecnico</small>'}
+      ${e.cartella ? '' : '<br>' + warnCart}</a>`;
   };
   const prox = tutti.filter(e => e.fine >= oggi), pass = tutti.filter(e => e.fine < oggi).reverse();
-  const da = prox.filter(e => !e.tecnici.length).length;
-  const ts = +g('ts'), err = g('err'), cerr = g('calerr');
+  const da = prox.filter(e => !e.tecnici.length).length, dc = tutti.filter(e => !e.cartella).length;
+  const ts = +g('ts'), err = g('err');
   return `<h1>Trasferte</h1>
     ${!tecs.length ? '<div class="msg">Non hai ancora tecnici: aggiungili dalla scheda 👷 Tecnici.</div>' : ''}
-    ${cerr ? `<div class="msg">Calendario: ${esc(cerr)}</div>` : ''}
+    ${dc ? `<div class="msg">⚠️ ${dc} ${dc === 1 ? 'trasferta senza cartella OneDrive' : 'trasferte senza cartella OneDrive'}: i tecnici tengono tutto nel telefono finché non la associ (aprila e scrivi il nome).</div>` : ''}
+    <button data-act="newman">+ Nuova trasferta</button>
     <div class="box"><small>${prox.length ? `In programma: ${prox.length}${da ? ` · da assegnare: <span class="warn">${da}</span>` : ' · tutte assegnate'}` : 'Nessuna trasferta in programma.'}</small>
     ${prox.map(card).join('')}
     ${pass.length ? `<details><summary><small>Passate (${pass.length})</small></summary>${pass.map(card).join('')}</details>` : ''}
     <small>${ts ? 'Aggiornato ' + new Date(ts).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'Mai aggiornato'}${err ? ' · ⚠️ ' + esc(err) : ''}</small></div>
-    <button class="sec" data-act="refresh">🔄 Aggiorna dal calendario</button>
-    <button class="sec" data-act="newman">+ Trasferta manuale</button>`;
+    <button class="sec" data-act="refresh">🔄 Aggiorna</button>`;
 }
+const segTec = (sel, act) => jg('tec', []).map(t => `<button class="seg ${sel.includes(t.username) ? 'on' : 'sec'}" data-act="${act}" data-u="${esc(t.username)}">${sel.includes(t.username) ? '✓ ' : ''}${esc(t.name)}</button>`).join('') || '<br><small>Nessun tecnico: aggiungili dalla scheda Tecnici.</small>';
 function vManual() {
+  ui.nt = ui.nt || [];
   return `<h1>Nuova trasferta</h1><div class="box">
-    <label>Nome<input type="text" id="mn" autocapitalize="sentences" autocomplete="off"></label>
-    <label>Dal<input type="date" id="mi" value="${isoD(new Date())}"></label>
-    <label>Al<input type="date" id="mf" value="${isoD(new Date())}"></label>
-    <label>Luogo (facoltativo)<input type="text" id="ml" autocomplete="off"></label>
-    <button data-act="mcrea">Crea e assegna</button></div>
+    <label>Dal<input type="date" id="mi" value="${esc(ui.nd ? ui.nd.i : isoD(new Date()))}"></label>
+    <label>Al<input type="date" id="mf" value="${esc(ui.nd ? ui.nd.f : isoD(new Date()))}"></label>
+    <label>Luogo (facoltativo)<input type="text" id="ml" value="${esc(ui.nd ? ui.nd.l : '')}" autocomplete="off"></label>
+    <label>Nome della trasferta = nome della cartella su OneDrive<input type="text" id="mn" value="${esc(ui.nd ? ui.nd.n : '')}" placeholder="es. Fosber Francia (puoi lasciarlo vuoto)" autocapitalize="sentences" autocomplete="off"></label>
+    <small>Se lo lasci vuoto la trasferta si crea lo stesso, ma la cartella resta da associare: i tecnici tengono tutto nel telefono finché non scrivi il nome.</small>
+    <small>Tecnici assegnati</small>${segTec(ui.nt, 'ntoggle')}
+    <button data-act="mcrea">Crea trasferta</button></div>
     <button class="sec" data-act="tab" data-t="trasf">← Indietro</button>`;
 }
 function vAssegna() {
   const e = elenco().find(x => x.uid === ui.sel);
   if (!e) { ui.sel = null; return vTrasf(); }
-  const tecs = jg('tec', []);
-  return `<h1>${esc(e.nome)}</h1><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
+  return `<h1>${esc(e.nome)}</h1>
+    <div class="box">
+    <label>Dal<input type="date" id="ei" value="${esc(e.inizio)}"></label>
+    <label>Al<input type="date" id="ef" value="${esc(e.fine)}"></label>
+    <label>Luogo<input type="text" id="el" value="${esc(e.luogo)}" autocomplete="off"></label>
+    <label>Nome della trasferta = cartella OneDrive<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="scrivi il nome per associare la cartella" autocomplete="off"></label>
+    ${e.cartella ? `<small>✅ Cartella OneDrive:<br><code>${esc(e.cartella)}</code></small>` : warnCart}
+    <button data-act="tsave">Salva date, luogo e cartella</button></div>
     <div class="box"><small>Tocca i tecnici per assegnarli o toglierli: si salva subito.</small>
-    ${tecs.map(t => `<button class="seg ${e.tecnici.includes(t.username) ? 'on' : 'sec'}" data-act="toggle" data-u="${esc(t.username)}">${e.tecnici.includes(t.username) ? '✓ ' : ''}${esc(t.name)}</button>`).join('') || '<br><small>Nessun tecnico: aggiungili dalla scheda Tecnici.</small>'}
-    ${e.cartella ? `<small>Cartella sul server:<br><code>${esc(e.cartella)}</code></small>` : ''}</div>
+    ${segTec(e.tecnici, 'toggle')}</div>
     <button class="sec" data-act="chiudisel">← Fine</button>`;
 }
 function vTec() {
@@ -185,7 +191,8 @@ async function vOre() {
       }));
       const LUOGHI = ['Ufficio', 'Trasferta Italia', 'Trasferta EU', 'Trasferta Extra EU'], VOCI = ['Viaggio', 'Lavoro', 'Ferie', 'Malattia', 'Hr di permesso', 'Riposo Compensativo'];
       const fh = h => String(Math.round(h * 100) / 100).replace('.', ',');
-      const riga = (n, v, ind) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h</b></div>`;
+      const gg = h => fh(h / 8) + ' gg';
+      const riga = (n, v, ind) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h · ${gg(v)}</b></div>`;
       const box = (k, d) => {
         const pf = pdf[k], bt = pf ? `<button class="sec small" data-act="apriF" data-p="${esc(dir + '/' + pf.name)}" data-n="${esc(pf.name)}">📄 Apri il PDF · emesso il ${new Date(pf.mtime * 1000).toLocaleDateString('it-IT')}</button>` : '<small>PDF non ancora creato (mese in compilazione)</small>';
         if (!d) return `<div class="box"><small>Riepilogo ${lab(k)}</small><br><small>Dati non leggibili.</small>${bt}</div>`;
@@ -199,8 +206,8 @@ async function vOre() {
         const extra = Object.keys(tv).filter(v => !VOCI.includes(v));
         return `<div class="box"><small>Riepilogo ${lab(k)}</small>
           ${[...VOCI, ...extra].filter(v => tv[v]).map(v => riga(esc(v), tv[v])).join('')}
-          ${lav ? `<div class="row"><span><b>Ore di lavoro</b> (Lavoro + Viaggio)</span><b style="flex:0 0 auto">${fh(lav)} h</b></div>` + LUOGHI.filter(v => tl[v]).map(v => riga(v, tl[v], 1)).join('') : ''}
-          <div class="row"><span><b>Totale</b></span><b style="flex:0 0 auto">${fh(tot)} h</b></div>${bt}</div>`;
+          ${lav ? `<div class="row"><span><b>Ore di lavoro</b> (Lavoro + Viaggio)</span><b style="flex:0 0 auto">${fh(lav)} h · ${gg(lav)}</b></div>` + LUOGHI.filter(v => tl[v]).map(v => riga(v, tl[v], 1)).join('') : ''}
+          <div class="row"><span><b>Totale</b></span><b style="flex:0 0 auto">${fh(tot)} h · ${gg(tot)}</b></div><small>Giornata = 8 ore</small>${bt}</div>`;
       };
       corpo = chiavi.length ? `<small>Riepiloghi di ${esc(t.name)} · dal più recente</small>` + chiavi.map((k, i) => box(k, dettagli[i])).join('') : '<div class="box"><small>Nessun riepilogo presente per questo tecnico.</small></div>';
     }
@@ -244,10 +251,6 @@ async function vImp() {
   let c = {}; try { c = await aj('/api/config'); } catch {}
   const bio = await bioOk();
   return `<h1>Impostazioni</h1>
-    <div class="box"><b>Calendario Google</b><br><small>${c.calendario ? '✅ collegato' : '⚠️ non collegato'}${c.errore ? ' · errore: ' + esc(c.errore) : ''}${c.aggiornato ? ' · letto ' + new Date(c.aggiornato * 1000).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''}</small>
-      <label>Indirizzo segreto in formato iCal<input type="text" id="ics" placeholder="${c.calendario ? 'già impostato: incolla per cambiarlo' : 'https://calendar.google.com/calendar/ical/…/basic.ics'}" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
-      <button data-act="icssave">Salva e leggi il calendario</button>
-      <small>Google Calendar → Impostazioni e condivisione → Integra calendario → «Indirizzo segreto in formato iCal».</small></div>
     <div class="box"><b>Link dell'app tecnici</b><br><small>Se lo scrivi, finisce nel testo dell'accesso che mandi ai tecnici.</small>
       <input type="text" id="lat" value="${esc(c.url_app_tecnici || '')}" placeholder="https://francescooddi.github.io/nova-tecnico/" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
       <button class="sec" data-act="latsave">Salva</button></div>
@@ -282,7 +285,7 @@ async function render() {
 
 // ---------- azioni ----------
 async function salvaAss(e, tecnici) {
-  const t = await aj('/api/assegna', { json: { uid: e.cal || e.cartella ? e.uid : '', nome: e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici } });
+  const t = await aj('/api/assegna', { json: { uid: e.uid, nome: e.senzaNome ? '' : e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici } });
   const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr));
   return t;
 }
@@ -320,7 +323,7 @@ const actions = {
     try { await bioEnroll(); ui.msg = 'Sblocco con impronta/viso attivo.'; } catch (e) { ui.msg = 'Non riesco ad attivarlo: ' + (e.name === 'NotAllowedError' ? 'operazione annullata.' : e.message); }
   },
   // trasferte
-  async refresh() { busy(true); try { await aj('/api/calendario?refresh=1').then(c => { if (c.errore) s('calerr', c.errore); }); } catch (e) { ui.msg = e.message; } await carica(); busy(false); ui.msg = ui.msg || (g('calerr') ? '' : 'Elenco aggiornato.'); },
+  async refresh() { busy(true); await carica(); busy(false); ui.msg = g('err') ? '' : 'Elenco aggiornato.'; },
   apri(el) { ui.sel = el.dataset.uid; },
   chiudisel() { ui.sel = null; },
   async toggle(el) {
@@ -330,15 +333,29 @@ const actions = {
     try { await salvaAss(e, nuovi); } catch (er) { ui.msg = er.message; }
     busy(false);
   },
-  newman() { ui.manual = true; },
+  newman() { ui.manual = true; ui.nt = []; ui.nd = null; },
+  ntoggle(el) { const u = el.dataset.u; ui.nd = { i: $('#mi').value, f: $('#mf').value, l: $('#ml').value, n: $('#mn').value }; ui.nt = ui.nt.includes(u) ? ui.nt.filter(x => x !== u) : [...ui.nt, u]; },
   async mcrea() {
     const nome = ($('#mn').value || '').trim(), i = $('#mi').value, f = $('#mf').value, l = ($('#ml').value || '').trim();
-    if (!nome || !i || !f) { ui.msg = 'Scrivi nome e date.'; return; }
+    if (!i || !f) { ui.msg = 'Scegli le date: dal giorno al giorno.'; return; }
     if (f < i) { ui.msg = 'La data di fine è prima dell\'inizio.'; return; }
     busy(true);
-    try { const t = await aj('/api/assegna', { json: { uid: '', nome, inizio: i, fine: f, luogo: l, tecnici: [] } });
-      const tr = jg('tr', []); tr.push(t); s('tr', JSON.stringify(tr)); ui.manual = false; ui.sel = t.uid; }
+    try { const t = await aj('/api/assegna', { json: { uid: '', nome, inizio: i, fine: f, luogo: l, tecnici: ui.nt || [], cartella: nome ? 'auto' : '' } });
+      const tr = jg('tr', []); tr.push(t); s('tr', JSON.stringify(tr)); ui.manual = false; ui.nd = null; ui.nt = []; ui.tab = 'trasf'; ui.sel = null;
+      ui.msg = t.cartella ? 'Trasferta creata. Cartella: ' + t.cartella : 'Trasferta creata: cartella OneDrive ancora da associare.'; await carica(); }
     catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async tsave() {
+    const e = elenco().find(x => x.uid === ui.sel); if (!e) return;
+    const i = $('#ei').value, f = $('#ef').value, l = ($('#el').value || '').trim(), n = ($('#en').value || '').trim();
+    if (!i || !f) { ui.msg = 'Scegli le date.'; return; }
+    if (f < i) { ui.msg = 'La data di fine è prima dell\'inizio.'; return; }
+    busy(true);
+    try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: n, inizio: i, fine: f, luogo: l, tecnici: e.tecnici, ...(n ? { cartella: 'auto' } : {}) } });
+      const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr));
+      ui.msg = t.cartella ? 'Salvato. Cartella: ' + t.cartella : 'Salvato: cartella ancora da associare (scrivi il nome).'; }
+    catch (er) { ui.msg = er.message; }
     busy(false);
   },
   // tecnici
@@ -387,13 +404,6 @@ const actions = {
     busy(false); return false;
   },
   // impostazioni
-  async icssave() {
-    const v = ($('#ics').value || '').trim(); if (!v) { ui.msg = 'Incolla l\'indirizzo segreto del calendario.'; return; }
-    busy(true);
-    try { const c = await aj('/api/config', { json: { ics_url: v }, timeout: 40000 }); ui.msg = c.errore ? 'Salvato, ma Google risponde: ' + c.errore : 'Calendario collegato.'; await carica(); }
-    catch (e) { ui.msg = e.message; }
-    busy(false);
-  },
   async latsave() { try { await aj('/api/config', { json: { url_app_tecnici: ($('#lat').value || '').trim() } }); ui.msg = 'Link salvato.'; } catch (e) { ui.msg = e.message; } },
   async pinsave() {
     const n = ($('#np').value || '').trim(); if (!/^\d{4}$/.test(n)) { ui.msg = 'Il PIN deve avere 4 cifre.'; return; }
