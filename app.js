@@ -1,7 +1,7 @@
 'use strict';
 /* Nova Titolare — crea le trasferte (da giorno a giorno), le assegna ai tecnici e associa la cartella OneDrive; gestisce i tecnici (utente + PIN),
    sfoglia le cartelle e consulta i rapporti ore. Parla solo col server Nova. */
-const DEFAULT_URL = 'https://franco-b2.tailea157c.ts.net';
+const DEFAULT_URL = 'https://nova-gateway.francesco-oddi-lavoro.workers.dev';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const g = k => { try { return localStorage.getItem('tit_' + k) || ''; } catch { return ''; } };
@@ -118,18 +118,44 @@ function vTrasf() {
     <small>${ts ? 'Aggiornato ' + new Date(ts).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'Mai aggiornato'}${err ? ' · ⚠️ ' + esc(err) : ''}</small></div>
     <button class="sec" data-act="refresh">🔄 Aggiorna</button>`;
 }
-const segTec = (sel, act) => jg('tec', []).map(t => `<button class="seg ${sel.includes(t.username) ? 'on' : 'sec'}" data-act="${act}" data-u="${esc(t.username)}">${sel.includes(t.username) ? '✓ ' : ''}${esc(t.name)}</button>`).join('') || '<br><small>Nessun tecnico: aggiungili dalla scheda Tecnici.</small>';
+// tecnici assegnati: in verde con la spunta (tocca per toglierli) + menu a tendina per aggiungerne
+const tecBox = (sel, mode) => {
+  const tecs = jg('tec', []), liberi = tecs.filter(t => !sel.includes(t.username));
+  return (sel.length ? sel.map(u => `<button class="seg on" data-act="${mode === 'new' ? 'ntoggle' : 'toggle'}" data-u="${esc(u)}">✓ ${esc(nomeTec(u))} ✕</button>`).join('') : '<small>Nessun tecnico assegnato.</small>') +
+    (liberi.length ? `<label>Aggiungi un tecnico<select data-tecadd="${mode}"><option value="">— scegli dal menu —</option>${liberi.map(t => `<option value="${esc(t.username)}">${esc(t.name)}</option>`).join('')}</select></label>` : (tecs.length ? '' : '<br><small>Nessun tecnico: aggiungili dalla scheda Tecnici.</small>'));
+};
+const ultimo = p => (p || '').split('/').filter(Boolean).pop() || '';
+const boxCart = (cart, forEdit) => `<div class="box"><b>Cartella OneDrive</b><br>
+    ${cart ? `<small>✅ <code>${esc(cart)}</code></small>` : warnCart}
+    <button class="sec" data-act="pickopen" data-for="${forEdit ? 'edit' : 'new'}">📁 ${cart ? 'Cambia cartella' : 'Scegli la cartella su OneDrive'}</button>
+    ${cart ? `<button class="sec small" data-act="${forEdit ? 'tclear' : 'cartoff'}">✕ Togli l'associazione</button>` : '<small>Se la cartella non c\'è ancora o non la sai, lascia così: la associ dopo. Intanto i tecnici tengono tutto nel telefono.</small>'}</div>`;
 function vManual() {
   ui.nt = ui.nt || [];
+  const nd = ui.nd || { i: isoD(new Date()), f: isoD(new Date()), l: '', n: '' };
   return `<h1>Nuova trasferta</h1><div class="box">
-    <label>Dal<input type="date" id="mi" value="${esc(ui.nd ? ui.nd.i : isoD(new Date()))}"></label>
-    <label>Al<input type="date" id="mf" value="${esc(ui.nd ? ui.nd.f : isoD(new Date()))}"></label>
-    <label>Luogo (facoltativo)<input type="text" id="ml" value="${esc(ui.nd ? ui.nd.l : '')}" autocomplete="off"></label>
-    <label>Nome della trasferta = nome della cartella su OneDrive<input type="text" id="mn" value="${esc(ui.nd ? ui.nd.n : '')}" placeholder="es. Fosber Francia (puoi lasciarlo vuoto)" autocapitalize="sentences" autocomplete="off"></label>
-    <small>Se lo lasci vuoto la trasferta si crea lo stesso, ma la cartella resta da associare: i tecnici tengono tutto nel telefono finché non scrivi il nome.</small>
-    <small>Tecnici assegnati</small>${segTec(ui.nt, 'ntoggle')}
-    <button data-act="mcrea">Crea trasferta</button></div>
+    <label>Dal<input type="date" id="mi" value="${esc(nd.i)}"></label>
+    <label>Al<input type="date" id="mf" value="${esc(nd.f)}"></label>
+    <label>Luogo (facoltativo)<input type="text" id="ml" value="${esc(nd.l)}" autocomplete="off"></label>
+    <label>Nome della trasferta (facoltativo)<input type="text" id="mn" value="${esc(nd.n)}" placeholder="se vuoto uso il nome della cartella" autocapitalize="sentences" autocomplete="off"></label>
+    <small style="display:block;margin:10px 0 2px"><b>Tecnici assegnati</b></small>${tecBox(ui.nt, 'new')}</div>
+    ${boxCart(ui.cart || '', false)}
+    <button data-act="mcrea">Crea trasferta</button>
     <button class="sec" data-act="tab" data-t="trasf">← Indietro</button>`;
+}
+// scelta della cartella navigando OneDrive (solo dentro «Trasferte»)
+async function vPick() {
+  const dir = ui.pick.dir, parti = dir.split('/'); let items = [], err = '';
+  try { items = (await aj('/api/list?path=' + encodeURIComponent(dir))).items.filter(x => x.dir).sort((a, b) => a.name.localeCompare(b.name, 'it', { numeric: true })); }
+  catch (e) { err = e.message; }
+  const crumbs = parti.map((p, k) => `<a data-act="pickgo" data-p="${esc(parti.slice(0, k + 1).join('/'))}">${esc(p)}</a>`).join(' › ');
+  return `<h1>Scegli la cartella</h1><div class="box"><small>${crumbs}</small>
+    ${err ? `<div class="msg">${esc(err)}</div>` : ''}
+    ${items.map(i => `<a class="fld" data-act="pickgo" data-p="${esc(dir + '/' + i.name)}">📁 <b>${esc(i.name)}</b></a>`).join('') || (err ? '' : '<br><small>Nessuna sottocartella qui.</small>')}</div>
+    ${parti.length >= 2 ? `<button data-act="pickok">✓ Scegli questa cartella<br><small style="color:#031004;text-transform:none;letter-spacing:0">${esc(ultimo(dir))}</small></button>` : '<small>Apri l\'anno, il mese e poi la cartella della trasferta.</small>'}
+    ${parti.length >= 2 ? `<div class="box"><small>Non c'è? Scrivi il nome di una nuova cartella qui dentro</small>
+      <input type="text" id="pnew" placeholder="Nome nuova cartella" autocomplete="off"><button class="sec" data-act="picknew">+ Crea e scegli</button></div>` : ''}
+    ${parti.length > 1 ? `<button class="sec" data-act="pickgo" data-p="${esc(parti.slice(0, -1).join('/'))}">← Su</button>` : ''}
+    <button class="sec" data-act="pickx">Annulla, la associo dopo</button>`;
 }
 function vAssegna() {
   const e = elenco().find(x => x.uid === ui.sel);
@@ -139,11 +165,13 @@ function vAssegna() {
     <label>Dal<input type="date" id="ei" value="${esc(e.inizio)}"></label>
     <label>Al<input type="date" id="ef" value="${esc(e.fine)}"></label>
     <label>Luogo<input type="text" id="el" value="${esc(e.luogo)}" autocomplete="off"></label>
-    <label>Nome della trasferta = cartella OneDrive<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="scrivi il nome per associare la cartella" autocomplete="off"></label>
-    ${e.cartella ? `<small>✅ Cartella OneDrive:<br><code>${esc(e.cartella)}</code></small>` : warnCart}
-    <button data-act="tsave">Salva date, luogo e cartella</button></div>
-    <div class="box"><small>Tocca i tecnici per assegnarli o toglierli: si salva subito.</small>
-    ${segTec(e.tecnici, 'toggle')}</div>
+    <label>Nome della trasferta<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="facoltativo" autocomplete="off"></label>
+    <button data-act="tsave">Salva date, luogo e nome</button></div>
+    ${boxCart(e.cartella, true)}
+    <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
+    ${tecBox(e.tecnici, 'edit')}</div>
+    <button class="sec" data-act="elimina" style="margin-top:14px">🗑 Elimina la trasferta</button>
+    <small>L'eliminazione toglie la trasferta dalle app dei tecnici. La cartella e i file su OneDrive non vengono toccati.</small>
     <button class="sec" data-act="chiudisel">← Fine</button>`;
 }
 function vTec() {
@@ -269,7 +297,8 @@ async function render() {
   else if (ui.locked && g('cred')) h = vLock();
   else {
     let body = '';
-    if (ui.sel) body = vAssegna();
+    if (ui.pick) body = await vPick();
+    else if (ui.sel) body = vAssegna();
     else if (ui.manual) body = vManual();
     else if (ui.tab === 'trasf') body = vTrasf();
     else if (ui.tab === 'tec') body = vTec();
@@ -277,8 +306,8 @@ async function render() {
     else if (ui.tab === 'mie') body = vMie();
     else if (ui.tab === 'dir') body = await vDir();
     else body = await vImp();
-    h = (ui.sel || ui.manual ? '' : tabs()) + msg + body;
-    $('#app').innerHTML = (ui.tab === 'mie' && !ui.sel && !ui.manual ? '' : hero) + h; return;
+    h = (ui.sel || ui.manual || ui.pick ? '' : tabs()) + msg + body;
+    $('#app').innerHTML = (ui.tab === 'mie' && !ui.sel && !ui.manual && !ui.pick ? '' : hero) + h; return;
   }
   $('#app').innerHTML = hero + msg + h;
 }
@@ -293,8 +322,19 @@ async function mostraAccesso(r) {
   ui.cred = r; s('tec', JSON.stringify([...jg('tec', []).filter(x => x.username !== r.username), { username: r.username, name: r.name, cartella: r.cartella }].sort((a, b) => a.name.localeCompare(b.name))));
   try { if (navigator.share) await navigator.share({ text: r.testo }); } catch {}
 }
+const bozza = () => { if ($('#mi')) ui.nd = { i: $('#mi').value, f: $('#mf').value, l: $('#ml').value, n: $('#mn').value }; };
+// associa la cartella scelta: per una trasferta nuova la tiene in bozza, per una esistente la salva subito
+async function sceglie(path) {
+  if (ui.pick.for === 'new') { ui.cart = path; ui.pick = null; return; }
+  const e = elenco().find(x => x.uid === ui.sel); if (!e) { ui.pick = null; return; }
+  busy(true);
+  try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: e.senzaNome ? ultimo(path) : e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici: e.tecnici, cartella: path } });
+    const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr)); ui.pick = null; ui.msg = 'Cartella associata: ' + t.cartella; }
+  catch (er) { ui.msg = er.message; }
+  busy(false);
+}
 const actions = {
-  tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.q = ''; if (ui.tab === 'trasf') return carica(); },
+  tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.pick = null; ui.cart = ''; ui.q = ''; if (ui.tab === 'trasf') return carica(); },
   async login() {
     const u = ($('#lu').value || '').trim().toLowerCase(), pin = ($('#lp').value || '').trim();
     if (!u || !/^\d{4}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN di 4 cifre.'; return; }
@@ -333,15 +373,40 @@ const actions = {
     try { await salvaAss(e, nuovi); } catch (er) { ui.msg = er.message; }
     busy(false);
   },
-  newman() { ui.manual = true; ui.nt = []; ui.nd = null; },
-  ntoggle(el) { const u = el.dataset.u; ui.nd = { i: $('#mi').value, f: $('#mf').value, l: $('#ml').value, n: $('#mn').value }; ui.nt = ui.nt.includes(u) ? ui.nt.filter(x => x !== u) : [...ui.nt, u]; },
+  pickopen(el) { if (el.dataset.for === 'new') bozza(); const c = el.dataset.for === 'new' ? ui.cart : (elenco().find(x => x.uid === ui.sel) || {}).cartella;
+    ui.pick = { for: el.dataset.for, dir: c && c.startsWith('Trasferte') ? c.split('/').slice(0, -1).join('/') || 'Trasferte' : 'Trasferte' }; },
+  pickgo(el) { ui.pick.dir = el.dataset.p; },
+  pickx() { ui.pick = null; },
+  async pickok() { return sceglie(ui.pick.dir); },
+  async picknew() {
+    const n = ($('#pnew').value || '').replace(/[\\/:*?"<>|]/g, '_').trim(); if (!n) { ui.msg = 'Scrivi il nome della nuova cartella.'; return; }
+    return sceglie(ui.pick.dir + '/' + n);
+  },
+  cartoff() { bozza(); ui.cart = ''; },
+  async elimina() {
+    const e = elenco().find(x => x.uid === ui.sel); if (!e) return;
+    if (!confirm(`Eliminare la trasferta «${e.nome}»?\nSparisce dalle app dei tecnici. I file già su OneDrive restano.`)) return;
+    busy(true);
+    try { await aj('/api/trasferte/remove', { json: { uid: e.uid } }); s('tr', JSON.stringify(jg('tr', []).filter(x => x.uid !== e.uid))); ui.sel = null; ui.msg = 'Trasferta eliminata.'; }
+    catch (er) { ui.msg = er.message; }
+    busy(false);
+  },
+  async tclear() {
+    const e = elenco().find(x => x.uid === ui.sel); if (!e) return;
+    busy(true);
+    try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: e.senzaNome ? '' : e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici: e.tecnici, cartella: '' } });
+      const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr)); ui.msg = 'Associazione tolta.'; } catch (er) { ui.msg = er.message; }
+    busy(false);
+  },
+  newman() { ui.manual = true; ui.nt = []; ui.nd = null; ui.cart = ''; },
+  ntoggle(el) { const u = el.dataset.u; bozza(); ui.nt = ui.nt.includes(u) ? ui.nt.filter(x => x !== u) : [...ui.nt, u]; },
   async mcrea() {
-    const nome = ($('#mn').value || '').trim(), i = $('#mi').value, f = $('#mf').value, l = ($('#ml').value || '').trim();
+    const cart = ui.cart || '', nome = ($('#mn').value || '').trim() || ultimo(cart), i = $('#mi').value, f = $('#mf').value, l = ($('#ml').value || '').trim();
     if (!i || !f) { ui.msg = 'Scegli le date: dal giorno al giorno.'; return; }
     if (f < i) { ui.msg = 'La data di fine è prima dell\'inizio.'; return; }
     busy(true);
-    try { const t = await aj('/api/assegna', { json: { uid: '', nome, inizio: i, fine: f, luogo: l, tecnici: ui.nt || [], cartella: nome ? 'auto' : '' } });
-      const tr = jg('tr', []); tr.push(t); s('tr', JSON.stringify(tr)); ui.manual = false; ui.nd = null; ui.nt = []; ui.tab = 'trasf'; ui.sel = null;
+    try { const t = await aj('/api/assegna', { json: { uid: '', nome, inizio: i, fine: f, luogo: l, tecnici: ui.nt || [], cartella: cart } });
+      const tr = jg('tr', []); tr.push(t); s('tr', JSON.stringify(tr)); ui.manual = false; ui.nd = null; ui.nt = []; ui.cart = ''; ui.tab = 'trasf'; ui.sel = null;
       ui.msg = t.cartella ? 'Trasferta creata. Cartella: ' + t.cartella : 'Trasferta creata: cartella OneDrive ancora da associare.'; await carica(); }
     catch (e) { ui.msg = e.message; }
     busy(false);
@@ -352,9 +417,9 @@ const actions = {
     if (!i || !f) { ui.msg = 'Scegli le date.'; return; }
     if (f < i) { ui.msg = 'La data di fine è prima dell\'inizio.'; return; }
     busy(true);
-    try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: n, inizio: i, fine: f, luogo: l, tecnici: e.tecnici, ...(n ? { cartella: 'auto' } : {}) } });
+    try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: n, inizio: i, fine: f, luogo: l, tecnici: e.tecnici } });
       const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr));
-      ui.msg = t.cartella ? 'Salvato. Cartella: ' + t.cartella : 'Salvato: cartella ancora da associare (scrivi il nome).'; }
+      ui.msg = 'Salvato.'; }
     catch (er) { ui.msg = er.message; }
     busy(false);
   },
@@ -418,8 +483,15 @@ document.addEventListener('click', async ev => {
   try { if ((await f(el)) === false) return; } catch (e) { ui.msg = 'Errore: ' + (e.message || e); busy(false); }
   render();
 });
-document.addEventListener('change', ev => {
-  const el = ev.target; if (!el.dataset || el.dataset.oresel === undefined) return;
+document.addEventListener('change', async ev => {
+  const el = ev.target; if (!el.dataset) return;
+  if (el.dataset.tecadd !== undefined) {
+    const v = el.value; if (!v) return;
+    if (el.dataset.tecadd === 'new') { bozza(); ui.nt = [...(ui.nt || []), v]; }
+    else { const e = elenco().find(x => x.uid === ui.sel); if (!e) return; busy(true); try { await salvaAss(e, [...e.tecnici, v]); } catch (er) { ui.msg = er.message; } busy(false); }
+    render(); return;
+  }
+  if (el.dataset.oresel === undefined) return;
   ui.ore = el.value; render();
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'qs') { ev.preventDefault(); ui.q = (ev.target.value || '').trim(); render(); } });
