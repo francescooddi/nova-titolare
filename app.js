@@ -31,7 +31,7 @@ async function api(path, opt = {}) {
       headers: { Authorization: 'Bearer ' + g('key'), ...(opt.json !== undefined ? { 'Content-Type': 'application/json' } : {}) } });
     if (!r.ok) {
       let m = ''; try { m = (await r.json()).error; } catch {}
-      if (r.status === 401) { s('key', ''); s('user', ''); throw new Error('Accesso scaduto: entra di nuovo con il PIN.'); }
+      if (r.status === 401) { s('key', ''); s('user', ''); if (bioOn()) ui.locked = true; throw new Error(bioOn() ? 'Sessione scaduta: sblocca con impronta/viso.' : 'Accesso scaduto: entra di nuovo con il PIN.'); }
       throw new Error(m || 'Errore ' + r.status);
     }
     return r;
@@ -42,23 +42,55 @@ async function api(path, opt = {}) {
 }
 const aj = async (p, o) => (await api(p, o)).json();
 
-// ---------- blocco impronta / viso (solo su questo telefono) ----------
+// ---------- accesso con impronta / viso (passkey verificata dal server: dopo il primo accesso con PIN non serve più il PIN) ----------
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const unb64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - t.length % 4) % 4)), c => c.charCodeAt(0));
 const bioOk = async () => { try { return !!(window.PublicKeyCredential && window.isSecureContext && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; } };
+const bioOn = () => !!g('cred');
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+async function pub(path, body) {
+  let r;
+  try { r = await fetch(url() + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }); }
+  catch (e) { const x = new Error('Server non raggiungibile (Tailscale attivo?)'); x.rete = true; throw x; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const x = new Error(j.error || 'Errore ' + r.status); x.status = r.status; throw x; }
+  return j;
+}
 async function bioEnroll() {
-  const u = user();
-  const c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { name: 'Nova Titolare' },
+  const u = user(), { ch } = await pub('/api/bio/challenge');
+  const c = await navigator.credentials.create({ publicKey: { challenge: new TextEncoder().encode(ch), rp: { id: location.hostname, name: 'Nova Titolare' },
     user: { id: new TextEncoder().encode(u.username), name: u.username, displayName: u.name },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
     authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000, attestation: 'none' } });
+  const r = c.response;
+  if (!r.getPublicKey || !r.getPublicKey()) throw new Error('questo telefono o browser non supporta la funzione');
+  await api('/api/bio/register', { json: { ch, id: b64(c.rawId), spki: b64(r.getPublicKey()), alg: r.getPublicKeyAlgorithm(), clientDataJSON: b64(r.clientDataJSON) } });
   s('cred', b64(c.rawId));
 }
-const bioCheck = () => navigator.credentials.get({ publicKey: { challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: unb64(g('cred')), transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
+async function bioUnlock() {
+  const id = g('cred'), un = g('last') || (user() || {}).username || '';
+  const cred = [{ type: 'public-key', id: unb64(id), transports: ['internal'] }];
+  if (loggedIn()) {          // già dentro (blocco dopo un po' in background): basta il sensore, anche senza rete
+    await navigator.credentials.get({ publicKey: { challenge: rnd(32), rpId: location.hostname, allowCredentials: cred, userVerification: 'required', timeout: 60000 } });
+    return;
+  }
+  const { ch } = await pub('/api/bio/challenge');       // sessione scaduta o nuova apertura: il server verifica la firma e rilascia l'accesso
+  const a = await navigator.credentials.get({ publicKey: { challenge: new TextEncoder().encode(ch), rpId: location.hostname, allowCredentials: cred, userVerification: 'required', timeout: 60000 } });
+  const r = a.response;
+  try {
+    const j = await pub('/api/bio/login', { user: un, ch, id, clientDataJSON: b64(r.clientDataJSON), authenticatorData: b64(r.authenticatorData), signature: b64(r.signature) });
+    if (j.user.role !== 'titolare' && !j.user.admin) { const x = new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); x.fatale = true; throw x; }
+    s('key', j.token); s('user', JSON.stringify(j.user)); s('last', j.user.username);
+  } catch (e) { if (e.status === 401) { s('cred', ''); e.revocata = true; } throw e; }
+}
+async function bioForget() {
+  const id = g('cred');
+  if (id && loggedIn() && navigator.onLine) { try { await api('/api/bio/remove', { json: { id }, timeout: 6000 }); } catch {} }
+  s('cred', '');
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (g('cred') && hiddenAt && Date.now() - hiddenAt > 120000 && loggedIn()) { ui.locked = true; render(); }
+  else if (bioOn() && hiddenAt && Date.now() - hiddenAt > 60000 && loggedIn() && !ui.locked) { ui.locked = true; render(); }
   else if (loggedIn() && hiddenAt && Date.now() - hiddenAt > 60000 && ui.tab === 'trasf' && !ui.sel) { carica().then(render); }
 });
 
@@ -94,7 +126,8 @@ function vLogin() {
     <input type="text" id="lurl" value="${esc(url())}" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button class="sec small" data-act="saveurl">Salva indirizzo</button></details>`;
 }
-const vLock = () => `<h1>🔒 Bloccato</h1><button data-act="unlock">🔓 Sblocca con impronta / viso</button><button class="sec" data-act="relogin">Entra con utente e PIN</button>`;
+const vLock = () => `<h1>🔒 Accesso</h1><small>${esc((user() || {}).name || g('last'))}</small><button data-act="unlock">🔓 Entra con impronta / viso</button><button class="sec" data-act="relogin">Entra con utente e PIN</button>`;
+const vOffer = () => `<h1>🔐 Entrare senza PIN?</h1><div class="box"><small>Attiva l'impronta o il viso di questo telefono: dalla prossima volta basterà il sensore, senza ricordare il PIN. Il PIN resta valido e puoi sempre usarlo.</small></div><button data-act="bioyes">🔐 Attiva impronta / viso</button><button class="sec" data-act="biono">Non ora</button>`;
 
 const warnCart = '<small class="warn">⚠️ cartella OneDrive non ancora associata</small>';
 function vTrasf() {
@@ -136,7 +169,7 @@ function vManual() {
     <label>Dal<input type="date" id="mi" value="${esc(nd.i)}"></label>
     <label>Al<input type="date" id="mf" value="${esc(nd.f)}"></label>
     <label>Luogo (facoltativo)<input type="text" id="ml" value="${esc(nd.l)}" autocomplete="off"></label>
-    <label>Nome della trasferta (facoltativo)<input type="text" id="mn" value="${esc(nd.n)}" placeholder="se vuoto uso il nome della cartella" autocapitalize="sentences" autocomplete="off"></label>
+    ${ui.cart ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="mn" value="${esc(ultimo(ui.cart))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="mn" value="${esc(nd.n)}" placeholder="quando associ la cartella il nome diventa quello della cartella" autocapitalize="sentences" autocomplete="off"></label>`}
     <small style="display:block;margin:10px 0 2px"><b>Tecnici assegnati</b></small>${tecBox(ui.nt, 'new')}</div>
     ${boxCart(ui.cart || '', false)}
     <button data-act="mcrea">Crea trasferta</button>
@@ -165,7 +198,7 @@ function vAssegna() {
     <label>Dal<input type="date" id="ei" value="${esc(e.inizio)}"></label>
     <label>Al<input type="date" id="ef" value="${esc(e.fine)}"></label>
     <label>Luogo<input type="text" id="el" value="${esc(e.luogo)}" autocomplete="off"></label>
-    <label>Nome della trasferta<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="facoltativo" autocomplete="off"></label>
+    ${e.cartella ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="en" value="${esc(ultimo(e.cartella))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="diventa quello della cartella quando la associ" autocomplete="off"></label>`}
     <button data-act="tsave">Salva date, luogo e nome</button></div>
     ${boxCart(e.cartella, true)}
     <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
@@ -261,8 +294,9 @@ function ssoTecnici() {
 }
 function vMie() {
   ssoTecnici();
-  const u = user();
-  return `<iframe class="mie" src="${URL_TEC}" title="Le mie trasferte" allow="camera; clipboard-write; web-share"></iframe>
+  const u = user(), mie = jg('tr', []).filter(t => (t.tecnici || []).includes(u && u.username)).sort((a, b) => a.inizio < b.inizio ? -1 : 1);
+  const elencoMie = `<div class="box"><b>Trasferte assegnate a te</b><br>${mie.length ? mie.map(t => `<small>📅 ${esc(t.nome || '')} · ${t.inizio.slice(8)}/${t.inizio.slice(5, 7)}–${t.fine.slice(8)}/${t.fine.slice(5, 7)}${t.luogo ? ' · ' + esc(t.luogo) : ''}${t.cartella ? '' : ' · ⚠️ cartella non associata'}</small>`).join('<br>') : '<small>Nessuna trasferta assegnata a te.</small>'}</div>`;
+  return elencoMie + `<iframe class="mie" src="${URL_TEC}?home=1" title="Le mie trasferte" allow="camera; clipboard-write; web-share"></iframe>
     <small><a href="${URL_TEC}" target="_blank" rel="noopener" style="color:var(--ciano)">Apri a schermo intero</a></small>`;
 }
 async function vDir() {
@@ -293,7 +327,7 @@ async function vImp() {
     <div class="box"><b>Il tuo PIN</b>
       <input type="password" id="np" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Nuovo PIN (4-8 cifre)" autocomplete="new-password">
       <button class="sec" data-act="pinsave">Cambia PIN</button></div>
-    ${bio ? `<button class="sec" data-act="bio">🔐 Sblocco impronta/viso: ${g('cred') ? 'attivo' : 'non attivo'}</button>` : ''}
+    ${bio ? `<button class="sec" data-act="bio">🔐 Sblocco impronta/viso: ${bioOn() ? 'attivo' : 'non attivo'}</button>` : ''}
     <div class="box"><small>Server: ${esc(url())}</small></div>
     <button class="sec" data-act="logout">🚪 Esci (${esc(user().username)})</button>`;
 }
@@ -301,8 +335,9 @@ async function vImp() {
 async function render() {
   const msg = ui.msg ? `<div class="msg">${esc(ui.msg)}</div>` : ''; ui.msg = '';
   let h;
-  if (!loggedIn()) h = vLogin();
-  else if (ui.locked && g('cred')) h = vLock();
+  if (!loggedIn() && !bioOn()) h = vLogin();
+  else if (bioOn() && (ui.locked || !loggedIn())) h = vLock();
+  else if (ui.offerBio) h = vOffer();
   else {
     let body = '';
     if (ui.pick) body = await vPick();
@@ -333,16 +368,16 @@ async function mostraAccesso(r) {
 const bozza = () => { if ($('#mi')) ui.nd = { i: $('#mi').value, f: $('#mf').value, l: $('#ml').value, n: $('#mn').value }; };
 // associa la cartella scelta: per una trasferta nuova la tiene in bozza, per una esistente la salva subito
 async function sceglie(path) {
-  if (ui.pick.for === 'new') { ui.cart = path; ui.pick = null; return; }
+  if (ui.pick.for === 'new') { ui.cart = path; ui.pick = null; if (ui.nd) ui.nd.n = ultimo(path); return; }
   const e = elenco().find(x => x.uid === ui.sel); if (!e) { ui.pick = null; return; }
   busy(true);
   try { const t = await aj('/api/assegna', { json: { uid: e.uid, nome: e.senzaNome ? ultimo(path) : e.nome, inizio: e.inizio, fine: e.fine, luogo: e.luogo, tecnici: e.tecnici, cartella: path } });
-    const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr)); ui.pick = null; ui.msg = 'Cartella associata: ' + t.cartella; }
+    const tr = jg('tr', []).filter(x => x.uid !== t.uid); tr.push(t); s('tr', JSON.stringify(tr)); ui.pick = null; ui.msg = 'Cartella associata: ' + t.cartella + (t.nome && t.nome !== e.nome ? '\nNome della trasferta: «' + t.nome + '»' : ''); }
   catch (er) { ui.msg = er.message; }
   busy(false);
 }
 const actions = {
-  tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.pick = null; ui.cart = ''; ui.q = ''; if (ui.tab === 'trasf') return carica(); },
+  tab(el) { ui.tab = el.dataset.t; ui.sel = null; ui.manual = false; ui.pick = null; ui.cart = ''; ui.q = ''; if (ui.tab === 'trasf' || ui.tab === 'mie') return carica(); },
   async login() {
     const u = ($('#lu').value || '').trim().toLowerCase(), pin = ($('#lp').value || '').trim();
     if (!u || !/^\d{4,8}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN (da 4 a 8 cifre).'; return; }
@@ -354,21 +389,34 @@ const actions = {
       if (j.user.role !== 'titolare' && !j.user.admin) { try { await fetch(url() + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + j.token } }); } catch {} throw new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); }
       s('key', j.token); s('user', JSON.stringify(j.user)); s('last', j.user.username); ui.locked = false; ui.tab = 'trasf';
       await carica();
-      if (!g('cred') && await bioOk()) ui.msg = 'Puoi attivare lo sblocco con impronta/viso da Impostazioni.';
+      ui.offerBio = !bioOn() && await bioOk();
     } catch (e) { ui.msg = e.message; }
     busy(false);
   },
   saveurl() { s('url', norm($('#lurl').value) || ''); ui.msg = 'Indirizzo salvato.'; },
-  async unlock() { try { await bioCheck(); ui.locked = false; carica().then(render); } catch { ui.msg = 'Sblocco non riuscito. Riprova o usa il PIN.'; } },
+  async unlock() {
+    busy(true);
+    try { await bioUnlock(); ui.locked = false; await carica(); }
+    catch (e) { ui.msg = e.revocata ? 'Questo telefono non è più abilitato (PIN cambiato o accesso tolto): entra con utente e PIN.' : e.fatale ? e.message : e.name === 'NotAllowedError' ? 'Operazione annullata: riprova o usa il PIN.' : e.rete ? e.message : 'Sblocco non riuscito. Riprova o usa il PIN.'; if (e.fatale) { s('cred', ''); s('key', ''); s('user', ''); } }
+    busy(false);
+  },
+  async bioyes() {
+    busy(true);
+    try { await bioEnroll(); ui.offerBio = false; ui.msg = 'Fatto: dalla prossima volta entri con impronta/viso.'; }
+    catch (e) { ui.offerBio = false; ui.msg = 'Non riesco ad attivarlo: ' + (e.name === 'NotAllowedError' ? 'operazione annullata (puoi riprovare da Impostazioni).' : e.message); }
+    busy(false);
+  },
+  biono() { ui.offerBio = false; },
   relogin() { s('key', ''); s('user', ''); s('cred', ''); ['tec_key', 'tec_user', 'tec_trips'].forEach(k => { try { localStorage.removeItem(k); } catch {} }); ui.locked = false; },
   async logout() {
     if (!confirm('Uscire?')) return false;
+    await bioForget();
     try { await api('/api/logout', { method: 'POST', timeout: 5000 }); } catch {}
-    s('key', ''); s('user', ''); s('cred', ''); ['cal', 'tr', 'tec'].forEach(k => s(k, '')); ['tec_key', 'tec_user', 'tec_trips'].forEach(k => { try { localStorage.removeItem(k); } catch {} });
+    s('key', ''); s('user', ''); s('cred', ''); ui.offerBio = false; ['cal', 'tr', 'tec'].forEach(k => s(k, '')); ['tec_key', 'tec_user', 'tec_trips'].forEach(k => { try { localStorage.removeItem(k); } catch {} });
   },
   async bio() {
-    if (g('cred')) { s('cred', ''); ui.msg = 'Sblocco con impronta/viso disattivato.'; return; }
-    try { await bioEnroll(); ui.msg = 'Sblocco con impronta/viso attivo.'; } catch (e) { ui.msg = 'Non riesco ad attivarlo: ' + (e.name === 'NotAllowedError' ? 'operazione annullata.' : e.message); }
+    if (bioOn()) { await bioForget(); ui.msg = 'Accesso con impronta/viso disattivato: userai il PIN.'; return; }
+    ui.offerBio = true;
   },
   // trasferte
   async refresh() { busy(true); await carica(); busy(false); ui.msg = g('err') ? '' : 'Elenco aggiornato.'; },
@@ -506,7 +554,8 @@ document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  ui.locked = !!g('cred');
+  ui.locked = bioOn();
   await render();
   if (loggedIn() && !ui.locked) { await carica(); render(); }
+  else if (ui.locked) { try { await bioUnlock(); ui.locked = false; await carica(); } catch (e) { if (e.revocata) ui.msg = 'Questo telefono non è più abilitato (PIN cambiato o accesso tolto): entra con utente e PIN.'; } render(); }     // all'apertura chiede subito impronta/viso
 })();
