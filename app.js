@@ -253,7 +253,6 @@ function ssoTecnici() {
 function vMie() {
   ssoTecnici();
   const u = user();
-  if (u && u.role === 'titolare' && !u.admin) return `<h1>Le mie trasferte</h1><div class="msg">Il tuo accesso non è ancora abilitato come tecnico: esci e rientra dopo l'aggiornamento del server.</div>`;
   return `<iframe class="mie" src="${URL_TEC}" title="Le mie trasferte" allow="camera; clipboard-write; web-share"></iframe>
     <small><a href="${URL_TEC}" target="_blank" rel="noopener" style="color:var(--ciano)">Apri a schermo intero</a></small>`;
 }
