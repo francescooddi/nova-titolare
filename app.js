@@ -189,6 +189,14 @@ function vTec() {
 }
 const MESI_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+// PDF mensili: Report Mensili/<AAAA-MM Mese>/Ore_<Nome>_<Mese>_<anno>.pdf (+ vecchia posizione Tecnici/<Nome>/Ore mensili)
+async function pdfMensili(t, vecchi) {
+  const pre = 'Ore_' + String(t.name).replace(/[\\/:*?"<>|]/g, '_').trim().replace(/ /g, '_') + '_', out = vecchi.slice();
+  let mesi = []; try { mesi = ((await aj('/api/list?path=' + encodeURIComponent('Report Mensili'))).items || []).filter(i => i.dir); } catch {}
+  const liste = await Promise.all(mesi.map(async m => { try { return ((await aj('/api/list?path=' + encodeURIComponent('Report Mensili/' + m.name))).items || []).map(i => ({ ...i, path: 'Report Mensili/' + m.name + '/' + i.name })); } catch { return []; } }));
+  for (const l of liste) for (const i of l) if (!i.dir && i.name.startsWith(pre)) out.push(i);
+  return out;
+}
 // riepiloghi mensili dei tecnici: cartella Tecnici/<nome>/Ore mensili (PDF «Ore_<Nome>_<Mese>_<anno>.pdf» + dati «Ore_AAAA-MM.json»)
 async function vOre() {
   const tecs = jg('tec', []);
@@ -205,7 +213,8 @@ async function vOre() {
     if (err) corpo = `<div class="msg">${esc(err)}</div>`;
     else {
       const pdf = {}, dati = new Set();
-      for (const i of items) {
+      const pdfTutti = await pdfMensili(t, items.filter(i => !i.dir && /\.pdf$/i.test(i.name)).map(i => ({ ...i, path: dir + '/' + i.name })));
+      for (const i of [...items.filter(i => !i.dir && !/\.pdf$/i.test(i.name)), ...pdfTutti]) {
         if (i.dir) continue;
         const m = /^Ore_.*_([A-Za-zàèéìòù]+)_(\d{4})\.pdf$/i.exec(i.name);
         if (m) { const k = MESI_IT.indexOf(m[1].toLowerCase()); if (k >= 0) { const key = m[2] + '-' + String(k + 1).padStart(2, '0'); if (!pdf[key] || i.mtime > pdf[key].mtime) pdf[key] = i; } continue; }
@@ -222,7 +231,7 @@ async function vOre() {
       const gg = h => fh(h / 8) + ' gg';
       const riga = (n, v, ind) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h · ${gg(v)}</b></div>`;
       const box = (k, d) => {
-        const pf = pdf[k], bt = pf ? `<button class="sec small" data-act="apriF" data-p="${esc(dir + '/' + pf.name)}" data-n="${esc(pf.name)}">📄 Apri il PDF · emesso il ${new Date(pf.mtime * 1000).toLocaleDateString('it-IT')}</button>` : '<small>PDF non ancora creato (mese in compilazione)</small>';
+        const pf = pdf[k], bt = pf ? `<button class="sec small" data-act="apriF" data-p="${esc(pf.path)}" data-n="${esc(pf.name)}">📄 Apri il PDF · emesso il ${new Date(pf.mtime * 1000).toLocaleDateString('it-IT')}</button>` : '<small>PDF non ancora creato (mese in compilazione)</small>';
         if (!d) return `<div class="box"><small>Riepilogo ${lab(k)}</small><br><small>Dati non leggibili.</small>${bt}</div>`;
         const tv = {}, tl = {}; let tot = 0, lav = 0;
         for (const r of d.righe || []) {
