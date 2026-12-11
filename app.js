@@ -36,7 +36,7 @@ async function api(path, opt = {}) {
     }
     return r;
   } catch (e) {
-    if (e.name === 'AbortError' || /Failed to fetch|Load failed|NetworkError/i.test(e.message)) throw new Error('Server non raggiungibile (Tailscale attivo?)');
+    if (e.name === 'AbortError' || /Failed to fetch|Load failed|NetworkError/i.test(e.message)) throw new Error('Server non raggiungibile: controlla la connessione');
     throw e;
   } finally { clearTimeout(to); }
 }
@@ -51,7 +51,7 @@ const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 async function pub(path, body) {
   let r;
   try { r = await fetch(url() + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }); }
-  catch (e) { const x = new Error('Server non raggiungibile (Tailscale attivo?)'); x.rete = true; throw x; }
+  catch (e) { const x = new Error('Server non raggiungibile: controlla la connessione'); x.rete = true; throw x; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const x = new Error(j.error || 'Errore ' + r.status); x.status = r.status; throw x; }
   return j;
@@ -383,7 +383,7 @@ const actions = {
     if (!u || !/^\d{4,8}$/.test(pin)) { ui.msg = 'Scrivi utente e PIN (da 4 a 8 cifre).'; return; }
     busy(true);
     try {
-      const r = await fetch(url() + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: u, pin }) }).catch(() => { throw new Error('Server non raggiungibile (Tailscale attivo?)'); });
+      const r = await fetch(url() + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: u, pin }) }).catch(() => { throw new Error('Server non raggiungibile: controlla la connessione'); });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'Errore ' + r.status);
       if (j.user.role !== 'titolare' && !j.user.admin) { try { await fetch(url() + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + j.token } }); } catch {} throw new Error('Questo accesso è per i tecnici: usa l\'app Tecnici.'); }
