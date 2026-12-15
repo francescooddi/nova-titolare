@@ -135,6 +135,8 @@ async function carica() {
     const [tr, tec] = await Promise.all([aj('/api/trasferte?tutte=1'), aj('/api/tecnici')]);
     s('tr', JSON.stringify(tr.trasferte)); s('tec', JSON.stringify(tec.tecnici)); s('ts', String(Date.now())); s('err', '');
     tzInvia();
+    try { s('dst', JSON.stringify((await aj('/api/docstato')).v || {})); } catch {}
+    try { s('ric', JSON.stringify((await aj('/api/richieste')).richieste || [])); } catch {}
   } catch (e) { s('err', e.message); }
   caricando = false;
 }
@@ -163,13 +165,19 @@ const vLock = () => `<h1>🔒 Accesso</h1><small>${esc((user() || {}).name || g(
 const vOffer = () => `<h1>🔐 Entrare senza PIN?</h1><div class="box"><small>Attiva l'impronta o il viso di questo telefono: dalla prossima volta basterà il sensore, senza ricordare il PIN. Il PIN resta valido e puoi sempre usarlo.</small></div><button data-act="bioyes">🔐 Attiva impronta / viso</button><button class="sec" data-act="biono">Non ora</button>`;
 
 const warnCart = '<small class="warn">⚠️ cartella OneDrive non ancora associata</small>';
+// avviso: nella cartella della trasferta manca «Documentazione» o è vuota (solo trasferte non finite)
+function warnDoc(e) {
+  if (!e.cartella || e.fine < isoD(new Date())) return '';
+  const d = (jg('dst', {}) || {})[e.uid]; if (!d || d.n > 0) return '';
+  return `<br><small class="warn">⚠️ ${d.esiste ? 'Cartella «Documentazione» vuota' : 'Manca la cartella «Documentazione» (o «Documentazione tecnica»)'}: i tecnici non hanno documenti tecnici</small>`;
+}
 function vTrasf() {
   const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
   const card = e => {
     const ass = e.tecnici.length > 0;
     return `<a class="fld" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
       ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare a un tecnico</small>'}
-      ${e.cartella ? '' : '<br>' + warnCart}</a>`;
+      ${e.cartella ? warnDoc(e) : '<br>' + warnCart}</a>`;
   };
   const prox = tutti.filter(e => e.fine >= oggi), pass = tutti.filter(e => e.fine < oggi).reverse();
   const da = prox.filter(e => !e.tecnici.length).length, dc = tutti.filter(e => !e.cartella).length;
@@ -234,6 +242,7 @@ function vAssegna() {
     ${e.cartella ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="en" value="${esc(ultimo(e.cartella))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="diventa quello della cartella quando la associ" autocomplete="off"></label>`}
     <button data-act="tsave">Salva date, luogo e nome</button></div>
     ${boxCart(e.cartella, true)}
+    ${e.cartella ? `<div class="box"><b>📎 Documentazione tecnica</b><br>${warnDoc(e) ? warnDoc(e).replace('<br>', '') : '<small>✅ Documenti presenti: i tecnici assegnati li possono consultare e scaricare.</small>'}<br><small>Crea nella cartella della trasferta una sottocartella <b>Documentazione</b> (o <b>Documentazione tecnica</b>) e mettici i file.</small></div>` : ''}
     <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
     ${tecBox(e.tecnici, 'edit')}</div>
     <button class="sec" data-act="elimina" style="margin-top:14px">🗑 Elimina la trasferta</button>
@@ -249,12 +258,24 @@ function vTec() {
   const dd = ui.docs ? `<div class="box"><b>🪪 Documenti di ${esc(nomeTec(ui.docs.u))}</b>
     ${ui.docs.items.length ? ui.docs.items.map(i => `<a class="fld" data-act="apriF" data-p="${esc(ui.docs.cart + '/Documenti/' + i.name)}" data-n="${esc(i.name)}">🪪 ${esc(i.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '))}<br><small>caricato il ${new Date(i.mtime * 1000).toLocaleDateString('it-IT')} · ${dimen(i.size)}</small></a>`).join('') : '<small>Nessun documento caricato.</small>'}
     <small>L'apertura di un documento viene registrata.</small><button class="sec small" data-act="tdocok">Chiudi</button></div>` : '';
-  return `<h1>Tecnici</h1>${cred}${dd}
+  const R = jg('ric', []), aperte = R.filter(r => r.stato === 'aperta'), evase = R.filter(r => r.stato === 'evasa');
+  const q = ui.rq, fq = q ? `<div class="box"><b>🪪 Richiedi un documento</b><br><small>A chi:</small><br>
+    ${tecs.map(t => `<button class="seg${q.sel.includes(t.username) ? ' on' : ''}" data-act="rqtog" data-u="${esc(t.username)}">${q.sel.includes(t.username) ? '✓ ' : ''}${esc(t.name)}</button>`).join('')}
+    <label>Documento<select id="rqdoc"><option value="passaporto"${q.doc === 'passaporto' ? ' selected' : ''}>Passaporto</option><option value="carta_identita"${q.doc === 'carta_identita' ? ' selected' : ''}>Carta d'identità</option><option value="altro"${q.doc === 'altro' ? ' selected' : ''}>Altro…</option></select></label>
+    ${q.doc === 'altro' ? `<input type="text" id="rqnome" placeholder="Quale documento? (es. patente, visto)" value="${esc(q.nome)}" maxlength="40" autocomplete="off">` : ''}
+    <small>Pagine:</small><br><button class="seg${q.lati === 'fb' ? ' on' : ''}" data-act="rqlati" data-v="fb">Fronte e retro</button><button class="seg${q.lati === '1' ? ' on' : ''}" data-act="rqlati" data-v="1">Una pagina</button>
+    <input type="text" id="rqnota" placeholder="Nota per il tecnico (facoltativa)" value="${esc(q.nota)}" maxlength="200" autocomplete="off">
+    <button data-act="rqsend">📨 Invia la richiesta</button><button class="sec small" data-act="rqclose">Annulla</button>
+    <small>Il tecnico riceve una notifica e, nella sua app, un avviso che resta finché non carica il documento.</small></div>` : '';
+  const lr = aperte.length || evase.length ? `<div class="box"><b>Richieste di documenti</b>
+    ${aperte.map(r => `<div class="fld">⏳ <b>${esc(r.nome_utente)}</b>: ${esc(r.label)}${r.lati === 'fb' ? ' (fronte e retro)' : ''}<br><small>chiesto il ${new Date(r.ts).toLocaleDateString('it-IT')} · ancora da caricare</small><button class="sec small" data-act="rqann" data-id="${esc(r.id)}">Annulla richiesta</button></div>`).join('')}
+    ${evase.map(r => `<div class="fld">✅ <b>${esc(r.nome_utente)}</b>: ${esc(r.label)}<br><small>caricato il ${new Date(r.ts_ev).toLocaleDateString('it-IT')}</small></div>`).join('')}</div>` : '';
+  return `<h1>Tecnici</h1>${cred}${dd}${fq || '<button data-act="rqopen">🪪 Richiedi un documento</button>'}${lr}
     <div class="box"><small>Aggiungi un tecnico</small>
       <input type="text" id="tn" placeholder="Nome e cognome" autocapitalize="words" autocomplete="off">
       <button data-act="tadd">+ Aggiungi e condividi accesso</button></div>
     <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small><br>${oraHtml(t)}
-      <div class="row"><button class="sec small" data-act="tdoc" data-u="${esc(t.username)}">🪪 Documenti</button><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
+      <div class="row"><button class="sec small" data-act="rqopen" data-u="${esc(t.username)}">📨 Richiedi</button><button class="sec small" data-act="tdoc" data-u="${esc(t.username)}">🪪 Documenti</button><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
 }
 const MESI_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
@@ -535,6 +556,24 @@ const actions = {
     busy(false);
   },
   tdocok() { ui.docs = null; },
+  rqopen(el) { ui.rq = { sel: el.dataset.u ? [el.dataset.u] : [], doc: 'passaporto', nome: '', lati: 'fb', nota: '' }; },
+  rqclose() { ui.rq = null; },
+  rqtog(el) { const q = ui.rq, u = el.dataset.u; q.sel = q.sel.includes(u) ? q.sel.filter(x => x !== u) : [...q.sel, u]; },
+  rqlati(el) { ui.rq.lati = el.dataset.v; },
+  async rqsend() {
+    const q = ui.rq; if (!q.sel.length) { ui.msg = 'Scegli almeno un tecnico.'; return; }
+    if (q.doc === 'altro' && !q.nome.trim()) { ui.msg = 'Scrivi quale documento serve.'; return; }
+    busy(true);
+    try { const j = await aj('/api/richieste', { json: { utenti: q.sel, documento: q.doc, nome: q.nome, lati: q.lati, nota: q.nota } }); ui.msg = 'Richiesta inviata a ' + j.inviate + (j.inviate === 1 ? ' tecnico.' : ' tecnici.'); ui.rq = null; s('ric', JSON.stringify((await aj('/api/richieste')).richieste || [])); }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  async rqann(el) {
+    busy(true);
+    try { await aj('/api/richieste/annulla', { json: { id: el.dataset.id } }); s('ric', JSON.stringify((await aj('/api/richieste')).richieste || [])); ui.msg = 'Richiesta annullata.'; }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
   async trem(el) {
     const n = nomeTec(el.dataset.u);
     if (!confirm(`Rimuovere ${n} dalla lista? Non potrà più entrare; le sue cartelle sul server restano.`)) return false;
@@ -602,3 +641,6 @@ document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target
   if (loggedIn() && !ui.locked) { await carica(); render(); }
   else if (ui.locked) { try { await bioUnlock(); ui.locked = false; await carica(); } catch (e) { if (e.revocata) ui.msg = 'Questo telefono non è più abilitato (PIN cambiato o accesso tolto): entra con utente e PIN.'; } render(); }     // all'apertura chiede subito impronta/viso
 })();
+
+document.addEventListener('input', e => { if (!ui.rq) return; if (e.target.id === 'rqnome') ui.rq.nome = e.target.value; else if (e.target.id === 'rqnota') ui.rq.nota = e.target.value; });
+document.addEventListener('change', e => { if (ui.rq && e.target.id === 'rqdoc') { ui.rq.doc = e.target.value; render(); } });
