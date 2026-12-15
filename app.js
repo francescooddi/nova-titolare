@@ -94,6 +94,38 @@ document.addEventListener('visibilitychange', () => {
   else if (loggedIn() && hiddenAt && Date.now() - hiddenAt > 60000 && ui.tab === 'trasf' && !ui.sel) { carica().then(render); }
 });
 
+
+// ---------- ora locale del tecnico (dal fuso orario del suo telefono: nessuna posizione) ----------
+function oraLocale(tz, ts) {
+  if (!tz) return null;
+  try {
+    const f = new Intl.DateTimeFormat('it-IT', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' }).formatToParts(new Date());
+    const P = k => (f.find(x => x.type === k) || {}).value || '', h = +P('hour') % 24, m = P('minute');
+    const cls = (h >= 8 && h < 20) ? 'ok' : (h >= 22 || h < 6) ? 'no' : 'mid';
+    const vecchio = ts && (Date.now() - ts > 36 * 3600 * 1000);
+    return { ora: String(h).padStart(2, '0') + ':' + m, giorno: P('weekday'), cls, tz, vecchio, ts };
+  } catch { return null; }
+}
+const COL_ORA = { ok: '#22c55e', mid: '#f59e0b', no: '#ef4444' };
+function iconaOra(o) {
+  return `<svg width="12" height="18" viewBox="0 0 12 18" style="vertical-align:-3px;margin-right:3px" aria-hidden="true"><rect x="1" y="1" width="10" height="16" rx="2.2" fill="none" stroke="${COL_ORA[o.cls]}" stroke-width="1.6"/><rect x="3" y="3.5" width="6" height="9" fill="${COL_ORA[o.cls]}" opacity=".85"/><circle cx="6" cy="14.6" r=".9" fill="${COL_ORA[o.cls]}"/></svg>`;
+}
+function oraHtml(t) {
+  const o = oraLocale(t.tz, t.tz_ts);
+  if (!o) return '<small>ora locale: non ancora comunicata</small>';
+  const nome = o.tz.split('/').pop().replace(/_/g, ' ');
+  return `<small>${iconaOra(o)}<b>${o.ora}</b> ${esc(o.giorno)} · ${esc(nome)}${o.vecchio ? ' · ultima rilevazione ' + new Date(o.ts).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' }) : ''}</small>`;
+}
+// comunica il fuso orario di questo telefono (serve a chi guarda la mia ora locale)
+async function tzInvia() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone, ult = +g('tz_ts') || 0;
+    if (!tz || (g('tz') === tz && Date.now() - ult < 6 * 3600 * 1000)) return;
+    await api('/api/tz', { json: { tz }, timeout: 6000 });
+    s('tz', tz); s('tz_ts', String(Date.now()));
+  } catch {}
+}
+
 // ---------- dati ----------
 let caricando = false;
 async function carica() {
@@ -102,6 +134,7 @@ async function carica() {
   try {
     const [tr, tec] = await Promise.all([aj('/api/trasferte?tutte=1'), aj('/api/tecnici')]);
     s('tr', JSON.stringify(tr.trasferte)); s('tec', JSON.stringify(tec.tecnici)); s('ts', String(Date.now())); s('err', '');
+    tzInvia();
   } catch (e) { s('err', e.message); }
   caricando = false;
 }
@@ -213,12 +246,15 @@ function vTec() {
     <button data-act="share">📤 Condividi</button><button class="sec" data-act="copia">📋 Copia il testo</button>
     <small>Il PIN è salvato anche in <code>${esc(ui.cred.cartella)}/accesso.txt</code> sul server.</small>
     <button class="sec small" data-act="credok">Chiudi</button></div>` : '';
-  return `<h1>Tecnici</h1>${cred}
+  const dd = ui.docs ? `<div class="box"><b>🪪 Documenti di ${esc(nomeTec(ui.docs.u))}</b>
+    ${ui.docs.items.length ? ui.docs.items.map(i => `<a class="fld" data-act="apriF" data-p="${esc(ui.docs.cart + '/Documenti/' + i.name)}" data-n="${esc(i.name)}">🪪 ${esc(i.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '))}<br><small>caricato il ${new Date(i.mtime * 1000).toLocaleDateString('it-IT')} · ${dimen(i.size)}</small></a>`).join('') : '<small>Nessun documento caricato.</small>'}
+    <small>L'apertura di un documento viene registrata.</small><button class="sec small" data-act="tdocok">Chiudi</button></div>` : '';
+  return `<h1>Tecnici</h1>${cred}${dd}
     <div class="box"><small>Aggiungi un tecnico</small>
       <input type="text" id="tn" placeholder="Nome e cognome" autocapitalize="words" autocomplete="off">
       <button data-act="tadd">+ Aggiungi e condividi accesso</button></div>
-    <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small>
-      <div class="row"><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
+    <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small><br>${oraHtml(t)}
+      <div class="row"><button class="sec small" data-act="tdoc" data-u="${esc(t.username)}">🪪 Documenti</button><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
 }
 const MESI_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
@@ -492,6 +528,13 @@ const actions = {
     try { await mostraAccesso(await aj('/api/tecnici/pin', { json: { username: el.dataset.u } })); } catch (e) { ui.msg = e.message; }
     busy(false);
   },
+  async tdoc(el) {
+    busy(true);
+    try { const u = el.dataset.u, t = jg('tec', []).find(x => x.username === u); const j = await aj('/api/documenti?u=' + encodeURIComponent(u)); ui.docs = { u, cart: t ? t.cartella : '', items: j.items || [] }; }
+    catch (e) { ui.msg = e.message; }
+    busy(false);
+  },
+  tdocok() { ui.docs = null; },
   async trem(el) {
     const n = nomeTec(el.dataset.u);
     if (!confirm(`Rimuovere ${n} dalla lista? Non potrà più entrare; le sue cartelle sul server restano.`)) return false;
