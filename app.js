@@ -137,6 +137,7 @@ async function carica() {
     tzInvia();
     try { s('dst', JSON.stringify((await aj('/api/docstato')).v || {})); } catch {}
     try { s('ric', JSON.stringify((await aj('/api/richieste')).richieste || [])); } catch {}
+    try { s('ore', JSON.stringify((await aj('/api/ore/stato')).stato || {})); } catch {}
   } catch (e) { s('err', e.message); }
   caricando = false;
 }
@@ -171,13 +172,18 @@ function warnDoc(e) {
   const d = (jg('dst', {}) || {})[e.uid]; if (!d || d.n > 0) return '';
   return `<br><small class="warn">⚠️ ${d.esiste ? 'Cartella «Documentazione» vuota' : 'Manca la cartella «Documentazione» (o «Documentazione tecnica»)'}: i tecnici non hanno documenti tecnici</small>`;
 }
+// avviso: trasferta con più tecnici dove qualcuno non ha ancora salvato il report ore (serve per il report unico)
+function warnOre(e) {
+  const o = (jg('ore', {}) || {})[e.uid]; if (!o || !o.mancanti || !o.mancanti.length) return '';
+  return `<br><small class="warn">⚠️ Report ore mancanti: ${o.mancanti.map(m => esc(m.cognome || m.nome)).join(', ')}</small>`;
+}
 function vTrasf() {
   const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
   const card = e => {
     const ass = e.tecnici.length > 0;
     return `<a class="fld" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
       ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare a un tecnico</small>'}
-      ${e.cartella ? warnDoc(e) : '<br>' + warnCart}</a>`;
+      ${e.cartella ? warnDoc(e) : '<br>' + warnCart}${warnOre(e)}</a>`;
   };
   const prox = tutti.filter(e => e.fine >= oggi), pass = tutti.filter(e => e.fine < oggi).reverse();
   const da = prox.filter(e => !e.tecnici.length).length, dc = tutti.filter(e => !e.cartella).length;
@@ -242,6 +248,7 @@ function vAssegna() {
     ${e.cartella ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="en" value="${esc(ultimo(e.cartella))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="diventa quello della cartella quando la associ" autocomplete="off"></label>`}
     <button data-act="tsave">Salva date, luogo e nome</button></div>
     ${boxCart(e.cartella, true)}
+    ${warnOre(e) ? `<div class="box"><b>⏱ Report ore</b>${warnOre(e)}<br><small>Le loro ore servono per il report unico: ai tecnici in ritardo arriva un avviso ogni ora.</small></div>` : ''}
     ${e.cartella ? `<div class="box"><b>📎 Documentazione tecnica</b><br>${warnDoc(e) ? warnDoc(e).replace('<br>', '') : '<small>✅ Documenti presenti: i tecnici assegnati li possono consultare e scaricare.</small>'}<br><small>Crea nella cartella della trasferta una sottocartella <b>Documentazione</b> (o <b>Documentazione tecnica</b>) e mettici i file.</small></div>` : ''}
     <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
     ${tecBox(e.tecnici, 'edit')}</div>
@@ -272,7 +279,8 @@ function vTec() {
     ${evase.map(r => `<div class="fld">✅ <b>${esc(r.nome_utente)}</b>: ${esc(r.label)}<br><small>caricato il ${new Date(r.ts_ev).toLocaleDateString('it-IT')}</small></div>`).join('')}</div>` : '';
   return `<h1>Tecnici</h1>${cred}${dd}${fq || '<button data-act="rqopen">🪪 Richiedi un documento</button>'}${lr}
     <div class="box"><small>Aggiungi un tecnico</small>
-      <input type="text" id="tn" placeholder="Nome e cognome" autocapitalize="words" autocomplete="off">
+      <input type="text" id="tn" placeholder="Nome (anche più parole)" autocapitalize="words" autocomplete="off">
+      <input type="text" id="tc" placeholder="Cognome" autocapitalize="words" autocomplete="off">
       <button data-act="tadd">+ Aggiungi e condividi accesso</button></div>
     <div class="box">${tecs.map(t => `<div class="fld"><b>${esc(t.name)}</b> <small>· utente ${esc(t.username)}</small><br>${oraHtml(t)}
       <div class="row"><button class="sec small" data-act="rqopen" data-u="${esc(t.username)}">📨 Richiedi</button><button class="sec small" data-act="tdoc" data-u="${esc(t.username)}">🪪 Documenti</button><button class="sec small" data-act="tpin" data-u="${esc(t.username)}">🔑 Nuovo PIN</button><button class="sec small" data-act="trem" data-u="${esc(t.username)}">🗑 Rimuovi</button></div></div>`).join('') || '<small>Nessun tecnico.</small>'}</div>`;
@@ -538,9 +546,9 @@ const actions = {
   },
   // tecnici
   async tadd() {
-    const n = ($('#tn').value || '').trim(); if (!n) { ui.msg = 'Scrivi nome e cognome.'; return; }
+    const n = ($('#tn').value || '').trim(), c = ($('#tc').value || '').trim(); if (!n || !c) { ui.msg = 'Scrivi sia il nome sia il cognome.'; return; }
     busy(true);
-    try { await mostraAccesso(await aj('/api/tecnici/add', { json: { nome: n } })); } catch (e) { ui.msg = e.message; }
+    try { await mostraAccesso(await aj('/api/tecnici/add', { json: { nome: n, cognome: c } })); } catch (e) { ui.msg = e.message; }
     busy(false);
   },
   async tpin(el) {

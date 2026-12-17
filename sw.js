@@ -1,4 +1,4 @@
-const V = 'nova-titolare-v14';
+const V = 'nova-titolare-v15';
 const FILES = ['./', './index.html', './offline.js', './app.js', './manifest.webmanifest', './sfondo.jpg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
   // ogni file è salvato da solo: se uno non si scarica, gli altri restano comunque
