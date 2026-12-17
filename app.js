@@ -182,8 +182,9 @@ function warnOre(e) {
 function statoChi(e) { return (jg('chi', {}) || {})[e.uid] || null; }
 function warnChi(e) {
   const c = statoChi(e); if (!c) return '';
-  if (c.tutteChiuse) return `<br><small><b style="color:#e0b422">🔒 Trasferta chiusa</b> · ${c.fileOk ? '📂 File su OneDrive' : '<span class="warn">⏳ File non ancora caricati</span>'}</small>`;
-  return c.chiuse ? `<br><small>🔒 Chiusa da ${c.chiuse} di ${c.tot} tecnici</small>` : '';
+  const inv = c.inviato ? '<br><small style="color:#7bd88f">✉ File inviati al cliente</small>' : '';
+  if (c.tutteChiuse) return inv + `<br><small><b style="color:#e0b422">🔒 Trasferta chiusa</b> · ${c.fileOk ? '📂 File su OneDrive' : '<span class="warn">⏳ File non ancora caricati</span>'}</small>`;
+  return inv + (c.chiuse ? `<br><small>🔒 Chiusa da ${c.chiuse} di ${c.tot} tecnici</small>` : '');
 }
 function vTrasf() {
   const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
@@ -256,7 +257,7 @@ function vAssegna() {
     ${e.cartella ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="en" value="${esc(ultimo(e.cartella))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="diventa quello della cartella quando la associ" autocomplete="off"></label>`}
     <button data-act="tsave">Salva date, luogo e nome</button></div>
     ${boxCart(e.cartella, true)}
-    ${statoChi(e) ? `<div class="box"${statoChi(e).tutteChiuse ? ' style="border:2px solid #e0b422"' : ''}><b>🔒 Chiusura trasferta</b>${warnChi(e)}<br>${statoChi(e).tecnici.map(x => `<small>${x.chiusa ? '✅' : '⏳'} ${esc(x.nome)} · ${x.chiusa ? 'chiusa' : 'ancora aperta'} · ${x.fileOk ? 'file su OneDrive' : 'file non ancora caricati'}</small>`).join('<br>')}</div>` : ''}
+    ${statoChi(e) ? `<div class="box"${statoChi(e).tutteChiuse ? ' style="border:2px solid #e0b422"' : ''}><b>🔒 Chiusura trasferta</b>${warnChi(e)}<br><button class="sec small" data-act="cliinv" data-uid="${esc(e.uid)}">${statoChi(e).inviato ? '☑' : '☐'} File inviati al cliente</button><br>${statoChi(e).tecnici.map(x => `<small>${x.chiusa ? '✅' : '⏳'} ${esc(x.nome)} · ${x.chiusa ? 'chiusa' : 'ancora aperta'} · ${x.fileOk ? 'file su OneDrive' : 'file non ancora caricati'}</small>`).join('<br>')}</div>` : ''}
     ${warnOre(e) ? `<div class="box"><b>⏱ Report ore</b>${warnOre(e)}<br><small>Le loro ore servono per il report unico: ai tecnici in ritardo arriva un avviso ogni ora.</small></div>` : ''}
     ${e.cartella ? `<div class="box"><b>📎 Documentazione tecnica</b><br>${warnDoc(e) ? warnDoc(e).replace('<br>', '') : '<small>✅ Documenti presenti: i tecnici assegnati li possono consultare e scaricare.</small>'}<br><small>Crea nella cartella della trasferta una sottocartella <b>Documentazione</b> (o <b>Documentazione tecnica</b>) e mettici i file.</small></div>` : ''}
     <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
@@ -495,6 +496,10 @@ const actions = {
   // trasferte
   async refresh() { busy(true); await carica(); busy(false); ui.msg = g('err') ? '' : 'Elenco aggiornato.'; },
   apri(el) { ui.sel = el.dataset.uid; },
+  async cliinv(el) {
+    const uid = el.dataset.uid, nuovo = !((jg('chi', {}) || {})[uid] || {}).inviato;
+    busy(true); try { await aj('/api/trasferte/inviato', { json: { uid, inviato: nuovo } }); s('chi', JSON.stringify((await aj('/api/trasferte/chiusura')).stato || {})); } finally { busy(false); }
+  },
   chiudisel() { ui.sel = null; },
   async toggle(el) {
     const e = elenco().find(x => x.uid === ui.sel); if (!e) return;
