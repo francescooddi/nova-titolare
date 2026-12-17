@@ -138,6 +138,7 @@ async function carica() {
     try { s('dst', JSON.stringify((await aj('/api/docstato')).v || {})); } catch {}
     try { s('ric', JSON.stringify((await aj('/api/richieste')).richieste || [])); } catch {}
     try { s('ore', JSON.stringify((await aj('/api/ore/stato')).stato || {})); } catch {}
+    try { s('chi', JSON.stringify((await aj('/api/trasferte/chiusura')).stato || {})); } catch {}
   } catch (e) { s('err', e.message); }
   caricando = false;
 }
@@ -177,13 +178,20 @@ function warnOre(e) {
   const o = (jg('ore', {}) || {})[e.uid]; if (!o || !o.mancanti || !o.mancanti.length) return '';
   return `<br><small class="warn">⚠️ Report ore mancanti: ${o.mancanti.map(m => esc(m.cognome || m.nome)).join(', ')}</small>`;
 }
+// trasferta chiusa dai tecnici + file (scontrini e report ore) già su OneDrive
+function statoChi(e) { return (jg('chi', {}) || {})[e.uid] || null; }
+function warnChi(e) {
+  const c = statoChi(e); if (!c) return '';
+  if (c.tutteChiuse) return `<br><small><b style="color:#e0b422">🔒 Trasferta chiusa</b> · ${c.fileOk ? '📂 File su OneDrive' : '<span class="warn">⏳ File non ancora caricati</span>'}</small>`;
+  return c.chiuse ? `<br><small>🔒 Chiusa da ${c.chiuse} di ${c.tot} tecnici</small>` : '';
+}
 function vTrasf() {
   const oggi = isoD(new Date()), tutti = elenco(), tecs = jg('tec', []);
   const card = e => {
     const ass = e.tecnici.length > 0;
-    return `<a class="fld" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
+    return `<a class="fld${statoChi(e) && statoChi(e).tutteChiuse ? ' chiusa' : ''}" data-act="apri" data-uid="${esc(e.uid)}">${ass ? '✅' : '🔶'} <b>${esc(e.nome)}</b><br><small>${periodo(e.inizio, e.fine)}${e.luogo ? ' · ' + esc(e.luogo) : ''}</small>
       ${ass ? `<div class="chips">${e.tecnici.map(u => `<span class="chip">${esc(nomeTec(u))}</span>`).join('')}</div>` : '<br><small class="warn">Da assegnare a un tecnico</small>'}
-      ${e.cartella ? warnDoc(e) : '<br>' + warnCart}${warnOre(e)}</a>`;
+      ${e.cartella ? warnDoc(e) : '<br>' + warnCart}${warnOre(e)}${warnChi(e)}</a>`;
   };
   const prox = tutti.filter(e => e.fine >= oggi), pass = tutti.filter(e => e.fine < oggi).reverse();
   const da = prox.filter(e => !e.tecnici.length).length, dc = tutti.filter(e => !e.cartella).length;
@@ -248,6 +256,7 @@ function vAssegna() {
     ${e.cartella ? `<label>Nome della trasferta (preso dalla cartella)<input type="text" id="en" value="${esc(ultimo(e.cartella))}" readonly></label>` : `<label>Nome provvisorio (facoltativo)<input type="text" id="en" value="${e.senzaNome ? '' : esc(e.nome)}" placeholder="diventa quello della cartella quando la associ" autocomplete="off"></label>`}
     <button data-act="tsave">Salva date, luogo e nome</button></div>
     ${boxCart(e.cartella, true)}
+    ${statoChi(e) ? `<div class="box"${statoChi(e).tutteChiuse ? ' style="border:2px solid #e0b422"' : ''}><b>🔒 Chiusura trasferta</b>${warnChi(e)}<br>${statoChi(e).tecnici.map(x => `<small>${x.chiusa ? '✅' : '⏳'} ${esc(x.nome)} · ${x.chiusa ? 'chiusa' : 'ancora aperta'} · ${x.fileOk ? 'file su OneDrive' : 'file non ancora caricati'}</small>`).join('<br>')}</div>` : ''}
     ${warnOre(e) ? `<div class="box"><b>⏱ Report ore</b>${warnOre(e)}<br><small>Le loro ore servono per il report unico: ai tecnici in ritardo arriva un avviso ogni ora.</small></div>` : ''}
     ${e.cartella ? `<div class="box"><b>📎 Documentazione tecnica</b><br>${warnDoc(e) ? warnDoc(e).replace('<br>', '') : '<small>✅ Documenti presenti: i tecnici assegnati li possono consultare e scaricare.</small>'}<br><small>Crea nella cartella della trasferta una sottocartella <b>Documentazione</b> (o <b>Documentazione tecnica</b>) e mettici i file.</small></div>` : ''}
     <div class="box"><b>Tecnici assegnati</b><br><small>Scegli dal menu per aggiungerne, tocca un nome verde per toglierlo: si salva subito e cambia subito anche nell'app del tecnico.</small>
