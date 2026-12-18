@@ -337,7 +337,10 @@ async function vOre() {
       const LUOGHI = ['Ufficio', 'Trasferta Italia', 'Trasferta EU', 'Trasferta Extra EU'], VOCI = ['Viaggio', 'Lavoro', 'Ferie', 'Malattia', 'Hr di permesso', 'Riposo Compensativo'];
       const fh = h => String(Math.round(h * 100) / 100).replace('.', ',');
       const gg = h => fh(h / 8) + ' gg';
-      const riga = (n, v, ind) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h · ${gg(v)}</b></div>`;
+      const ggn = n => n + (n === 1 ? ' giornata' : ' giornate');
+      // giornate forfettarie: ogni giorno con Lavoro o Viaggio conta 1, qualunque sia il numero di ore (giorno misto = Lavoro; più destinazioni = quella con più ore)
+      const forf = righe => { const G = {}; for (const r of righe) { const h = Number(r.ore); if (!(h > 0) || !r.data) continue; let v = r.voce, l = r.luogo || ''; if (v === 'Ufficio') { v = 'Lavoro'; l = 'Ufficio'; } if ((v !== 'Lavoro' && v !== 'Viaggio') || !l) continue; const g = G[r.data] = G[r.data] || { Lavoro: {}, Viaggio: {} }; g[v][l] = (g[v][l] || 0) + h; } const o = { Lavoro: 0, Viaggio: 0, luoghi: {} }; for (const g of Object.values(G)) { const v = Object.keys(g.Lavoro).length ? 'Lavoro' : 'Viaggio', l = Object.entries(g[v]).sort((a, b) => b[1] - a[1])[0][0]; o[v]++; o.luoghi[l] = (o.luoghi[l] || 0) + 1; } return o; };
+      const riga = (n, v, ind, ggv) => `<div class="row"><span>${ind ? '&nbsp;&nbsp;· ' : ''}${n}</span><b style="flex:0 0 auto">${fh(v)} h · ${ggv === undefined ? gg(v) : ggn(ggv)}</b></div>`;
       const box = (k, d) => {
         const pf = pdf[k], bt = pf ? `<button class="sec small" data-act="apriF" data-p="${esc(pf.path)}" data-n="${esc(pf.name)}">📄 Apri il PDF · emesso il ${new Date(pf.mtime * 1000).toLocaleDateString('it-IT')}</button>` : '<small>PDF non ancora creato (mese in compilazione)</small>';
         if (!d) return `<div class="box"><small>Riepilogo ${lab(k)}</small><br><small>Dati non leggibili.</small>${bt}</div>`;
@@ -348,11 +351,12 @@ async function vOre() {
           tv[v] = (tv[v] || 0) + h; tot += h;
           if ((v === 'Lavoro' || v === 'Viaggio') && l) { tl[l] = (tl[l] || 0) + h; lav += h; }
         }
+        const F = forf(d.righe || []), assH = Object.entries(tv).filter(([v]) => v !== 'Lavoro' && v !== 'Viaggio').reduce((a, [, h]) => a + h, 0);
         const extra = Object.keys(tv).filter(v => !VOCI.includes(v));
         return `<div class="box"><small>Riepilogo ${lab(k)}</small>
-          ${[...VOCI, ...extra].filter(v => tv[v]).map(v => riga(esc(v), tv[v])).join('')}
-          ${lav ? `<div class="row"><span><b>Ore di lavoro</b> (Lavoro + Viaggio)</span><b style="flex:0 0 auto">${fh(lav)} h · ${gg(lav)}</b></div>` + LUOGHI.filter(v => tl[v]).map(v => riga(v, tl[v], 1)).join('') : ''}
-          <div class="row"><span><b>Totale</b></span><b style="flex:0 0 auto">${fh(tot)} h · ${gg(tot)}</b></div><small>Giornata = 8 ore</small>${bt}</div>`;
+          ${[...VOCI, ...extra].filter(v => tv[v]).map(v => riga(esc(v), tv[v], 0, v === 'Lavoro' || v === 'Viaggio' ? F[v] : undefined)).join('')}
+          ${lav ? `<div class="row"><span><b>Ore di lavoro</b> (Lavoro + Viaggio)</span><b style="flex:0 0 auto">${fh(lav)} h · ${ggn(F.Lavoro + F.Viaggio)}</b></div>` + LUOGHI.filter(v => tl[v]).map(v => riga(v, tl[v], 1, F.luoghi[v] || 0)).join('') : ''}
+          <div class="row"><span><b>Totale</b></span><b style="flex:0 0 auto">${fh(tot)} h · ${fh(F.Lavoro + F.Viaggio + assH / 8)} gg</b></div><small>Lavoro e viaggio a giornate intere (1 giorno impegnato = 1 giornata); assenze: 8 ore = 1 giornata</small>${bt}</div>`;
       };
       corpo = chiavi.length ? `<small>Riepiloghi di ${esc(t.name)} · dal più recente</small>` + chiavi.map((k, i) => box(k, dettagli[i])).join('') : '<div class="box"><small>Nessun riepilogo presente per questo tecnico.</small></div>';
     }
